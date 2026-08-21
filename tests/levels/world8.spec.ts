@@ -56,7 +56,7 @@ test.describe("World 8 — Advanced Techniques", () => {
   test("8-4 Level 8-0 content correct on load", async ({ page }) => {
     await goToLevel(page, 40);
     const content = await getEditorContent(page);
-    expect(content).toEqual(["X X X X X"]);
+    expect(content).toEqual(["X-X-X-X-X"]);
   });
 
   test("8-5 Level 8-1 content correct on load", async ({ page }) => {

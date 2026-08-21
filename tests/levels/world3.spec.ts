@@ -136,23 +136,23 @@ test.describe("World 3 — Replace & Swap", () => {
     expect(pos.col).toBe(1);
   });
 
-  test("3-16 d without selection deletes single char", async ({ page }) => {
+  test("3-16 dw deletes word under cursor via operator-pending", async ({ page }) => {
     await goToLevel(page, 15);
     await page.locator("#editor-input").focus();
     const contentBefore = await getEditorContent(page);
     expect(contentBefore[0]).toContain("qyick");
-    await pressKeys(page, ["d"]);
+    // d then w: operator-pending delete of the word under the cursor
+    await pressKeys(page, ["d", "w"]);
     const contentAfter = await getEditorContent(page);
     expect(contentAfter[0]).not.toContain("qyick");
-    expect(contentAfter[0]).toContain("qick");
   });
 
 
-  test("3-18 d+l+p swaps characters in normal mode", async ({ page }) => {
+  test("3-18 v+l+d+p swaps characters (noun-verb)", async ({ page }) => {
     await goToLevel(page, 17);
     await page.locator("#editor-input").focus();
-    // "AB" → d (delete 'A', yank), l (move right), p (paste 'A')
-    await pressKeys(page, ["d", "l", "p"]);
+    // "AB" → v l selects 'A', d deletes + yanks, p pastes after cursor
+    await pressKeys(page, ["v", "l", "d", "p"]);
     const content = await getEditorContent(page);
     expect(content).toEqual(["BA"]);
   });

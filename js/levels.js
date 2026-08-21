@@ -287,7 +287,7 @@ export const levels = [
     world: 2,
     name: "Fix the Chocolate",
     instructions:
-      'Move to each <kbd class="kbd">!</kbd> and press <kbd class="kbd">d</kbd> to delete it.',
+      'Select the run of <kbd class="kbd">!</kbd> with <kbd class="kbd">v</kbd>, extend with <kbd class="kbd">l</kbd>, then press <kbd class="kbd">d</kbd> to delete it.',
     initialContent: [
       "choc!!!!olate",
       "strawberry",
@@ -299,9 +299,9 @@ export const levels = [
     setup: (s) => {
       s.cursor = { row: 0, col: 4 };
     },
-    commands: ["h", "l", "d"],
-    par: 5,
-    wizard: 3,
+    commands: ["v", "l", "d"],
+    par: 6,
+    wizard: 6,
   },
   {
     world: 2,

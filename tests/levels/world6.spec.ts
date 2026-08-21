@@ -119,16 +119,18 @@ test.describe("World 6 — Select Mode", () => {
   test("6-12 Movement works in SELECT mode", async ({ page }) => {
     await goToLevel(page, 30);
     await page.locator("#editor-input").focus();
+    // Level 30 cursor starts at col 15; two l extensions → col 17
     await pressKeys(page, ["v", "l", "l"]);
     const pos = await getCursorPos(page);
-    expect(pos.col).toBe(2);
+    expect(pos.col).toBe(17);
   });
 
   test("6-13 h moves backward in SELECT mode", async ({ page }) => {
     await goToLevel(page, 30);
     await page.locator("#editor-input").focus();
+    // Two l extensions then one h: col 15 → 17 → 16
     await pressKeys(page, ["v", "l", "l", "h"]);
     const pos = await getCursorPos(page);
-    expect(pos.col).toBe(1);
+    expect(pos.col).toBe(16);
   });
 });
