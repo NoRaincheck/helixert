@@ -417,7 +417,7 @@ export const levels = [
     },
     commands: ["%", "s", "c"],
     par: 22,
-    wizard: 2,
+    wizard: 13,
   },
 
   // ============================================================
@@ -486,8 +486,8 @@ export const levels = [
       s.cursor = { row: 0, col: 0 };
     },
     commands: ["f", "r"],
-    par: 4,
-    wizard: 2,
+    par: 6,
+    wizard: 6,
   },
   {
     world: 4,
@@ -504,8 +504,8 @@ export const levels = [
       s.cursor = { row: 0, col: 0 };
     },
     commands: ["f", "r", "l"],
-    par: 12,
-    wizard: 8,
+    par: 15,
+    wizard: 15,
   },
 
   // ============================================================
@@ -542,8 +542,8 @@ export const levels = [
       s.cursor = { row: 0, col: 13 };
     },
     commands: ["a", "A"],
-    par: 4,
-    wizard: 3,
+    par: 5,
+    wizard: 5,
   },
   {
     world: 5,
@@ -563,8 +563,8 @@ export const levels = [
       s.cursor = { row: 0, col: 5 };
     },
     commands: ["o", "O"],
-    par: 5,
-    wizard: 3,
+    par: 10,
+    wizard: 10,
   },
   {
     world: 5,
@@ -579,8 +579,8 @@ export const levels = [
       s.cursor = { row: 0, col: 5 };
     },
     commands: ["I"],
-    par: 7,
-    wizard: 5,
+    par: 8,
+    wizard: 8,
   },
   {
     world: 5,
@@ -692,8 +692,8 @@ export const levels = [
       s.cursor = { row: 0, col: 4 };
     },
     commands: ["v", "c"],
-    par: 8,
-    wizard: 5,
+    par: 10,
+    wizard: 10,
   },
 
   // ============================================================
