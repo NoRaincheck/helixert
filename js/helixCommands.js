@@ -1099,14 +1099,14 @@ function replayChange(change) {
     gs.setSelectEnd({ row: change.range.endRow, col: change.range.endCol });
     executeOperator("d");
   } else if (change.type === "replace") {
-    tb.moveCursor(change.pos.row, change.pos.col);
-    const line = tb.getLine(change.pos.row);
-    if (change.pos.col < line.length) {
+    // Replay at the CURRENT cursor position (Vim semantics for r + .)
+    const cur = gs.getCursor();
+    const line = tb.getLine(cur.row);
+    if (cur.col < line.length) {
       gs.pushUndo();
       gs.updateContentLine(
-        change.pos.row,
-        line.slice(0, change.pos.col) + change.char +
-          line.slice(change.pos.col + 1),
+        cur.row,
+        line.slice(0, cur.col) + change.char + line.slice(cur.col + 1),
       );
     }
   } else if (change.type === "change") {
