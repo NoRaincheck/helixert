@@ -153,7 +153,7 @@ describe("helixCommands", () => {
       assertEquals(gs.getContent(), [" world foo"]);
     });
 
-    it("dd x deletes the line", () => {
+    it("d then x (select-line motion) deletes the line", () => {
       setupLevel(["keep", "delete me", "keep"], { row: 1, col: 0 });
       press("d");
       press("x");

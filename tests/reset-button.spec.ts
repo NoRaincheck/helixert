@@ -37,28 +37,28 @@ test.describe("Reset Level button", () => {
     await goToLevel(page, 15); // World 3, "Wrong Scoop"
     await page.locator("#editor-input").focus();
 
-    // Replace 'k' at cursor with 'z' (r then z)
+    // Replace 'y' at cursor with 'z' (r then z)
     await pressKeys(page, ["r", "z"]);
     let content = await getEditorContent(page);
-    expect(content).toEqual(["The quiz brown fox"]);
+    expect(content).toEqual(["The qzick brown fox"]);
 
     // Click reset
     await page.locator("#reset-btn").click();
     await page.waitForTimeout(200);
 
     content = await getEditorContent(page);
-    expect(content).toEqual(["The quik brown fox"]);
+    expect(content).toEqual(["The qyick brown fox"]);
   });
 
   test("reset restores initial cursor position", async ({ page }) => {
     await goToWorld(page, 3);
-    await goToLevel(page, 15); // World 3, "Wrong Scoop" — setup cursor at col 7
+    await goToLevel(page, 15); // World 3, "Wrong Scoop" — setup cursor at col 5
     await page.locator("#editor-input").focus();
 
     // Move cursor away from starting position
     await pressKeys(page, ["l", "l", "l", "l", "l"]);
     let pos = await getCursorPos(page);
-    expect(pos.col).toBe(12);
+    expect(pos.col).toBe(10);
 
     // Click reset
     await page.locator("#reset-btn").click();
@@ -66,7 +66,7 @@ test.describe("Reset Level button", () => {
 
     pos = await getCursorPos(page);
     expect(pos.row).toBe(0);
-    expect(pos.col).toBe(7);
+    expect(pos.col).toBe(5);
   });
 
   test("reset clears mode back to NORMAL", async ({ page }) => {
@@ -118,7 +118,7 @@ test.describe("Reset Level button", () => {
 
     // Content should be unchanged and mode should be NORMAL
     const content = await getEditorContent(page);
-    expect(content).toEqual(["The quik brown fox"]);
+    expect(content).toEqual(["The qyick brown fox"]);
     const mode = await getMode(page);
     expect(mode).toBe("NORMAL");
   });
@@ -151,12 +151,12 @@ test.describe("Reset Level button", () => {
     // Make a change
     await pressKeys(page, ["r", "z"]);
     let content = await getEditorContent(page);
-    expect(content).toEqual(["The quiz brown fox"]);
+    expect(content).toEqual(["The qzick brown fox"]);
 
     // Undo it
     await pressKeys(page, ["u"]);
     content = await getEditorContent(page);
-    expect(content).toEqual(["The quik brown fox"]);
+    expect(content).toEqual(["The qyick brown fox"]);
 
     // Click reset
     await page.locator("#reset-btn").click();
@@ -164,9 +164,9 @@ test.describe("Reset Level button", () => {
 
     // Should still be original content
     content = await getEditorContent(page);
-    expect(content).toEqual(["The quik brown fox"]);
+    expect(content).toEqual(["The qyick brown fox"]);
     const pos = await getCursorPos(page);
-    expect(pos.col).toBe(7);
+    expect(pos.col).toBe(5);
   });
 
   test("reset works on World 0", async ({ page }) => {
@@ -203,10 +203,9 @@ test.describe("Reset Level button", () => {
     await goToLevel(page, 15);
     await page.locator("#editor-input").focus();
 
-    // Solve the level: insert 'c' at cursor (col 7) to turn "quik" → "quick"
-    await pressKeys(page, ["i"]);
-    await page.keyboard.press("c");
-    await page.waitForTimeout(50);
+    // Solve the level: replace 'y' with 'u' at cursor (col 5): "qyick" → "quick"
+    await pressKeys(page, ["r", "u"]);
+    await page.waitForTimeout(600); // wait for modal
     await pressKeys(page, ["Escape"]);
     await page.waitForTimeout(600); // wait for modal
 
