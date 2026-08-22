@@ -247,7 +247,16 @@ export function deleteRange(startRow, startCol, endRow, endCol) {
   // Multi-line delete
   const firstLine = content[startRow];
   const lastLine = content[endRow];
-  const deleted = firstLine.slice(startCol) + "\n" +
+  // Line-wise selection (whole lines) — remove the selected lines entirely
+  if (startCol === 0 && endCol >= lastLine.length) {
+    const deleted = content.slice(startRow, endRow + 1).join("\n");
+    content.splice(startRow, endRow - startRow + 1);
+    if (content.length === 0) content.push("");
+    setContent(content);
+    return deleted;
+  }
+
+  const deletedText = firstLine.slice(startCol) + "\n" +
     content.slice(startRow + 1, endRow).join("\n") + "\n" +
     lastLine.slice(0, endCol);
 
@@ -257,7 +266,7 @@ export function deleteRange(startRow, startCol, endRow, endCol) {
   content[startRow] = newLine;
   setContent(content);
 
-  return deleted;
+  return deletedText;
 }
 
 export function yankRange(startRow, startCol, endRow, endCol) {

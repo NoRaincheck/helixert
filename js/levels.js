@@ -493,7 +493,7 @@ export const levels = [
     world: 4,
     name: "The Grand Round",
     instructions:
-      'Combine <kbd class="kbd">f</kbd>, <kbd class="kbd">F</kbd>, <kbd class="kbd">;</kbd> to navigate. Find and replace all typos.',
+      'Combine <kbd class="kbd">f</kbd>, <kbd class="kbd">F</kbd> and repeat with <kbd class="kbd">Alt-.</kbd> to navigate. Find and replace all typos.',
     initialContent: [
       "fix ths and ths and ths",
     ],
@@ -818,7 +818,7 @@ export const levels = [
     world: 8,
     name: "Undo and Redo",
     instructions:
-      'Make a change, undo it with <kbd class="kbd">u</kbd>, then redo with <kbd class="kbd">Ctrl+U</kbd>. The text should end up changed.',
+      'Make a change, undo it with <kbd class="kbd">u</kbd>, then redo with <kbd class="kbd">U</kbd>. The text should end up changed.',
     initialContent: [
       "Original text here",
     ],
@@ -828,9 +828,9 @@ export const levels = [
     setup: (s) => {
       s.cursor = { row: 0, col: 0 };
     },
-    commands: ["r", "u"],
-    par: 5,
-    wizard: 3,
+    commands: ["c", "u", "U"],
+    par: 12,
+    wizard: 12,
   },
   {
     world: 8,

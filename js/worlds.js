@@ -39,7 +39,7 @@ export const worlds = [
     description: "Find & Till",
     icon: "🎯",
     color: "#4d96ff",
-    commands: ["f", "F", "t", "T", ";", ","],
+    commands: ["f", "F", "t", "T", "Alt-."],
   },
   {
     num: 5,

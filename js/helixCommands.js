@@ -135,6 +135,7 @@ function getWordRangeAt(row, col) {
 // --- Execute a single key in NORMAL mode ---
 function executeSingle(key, e) {
   const ctrlKey = e.ctrlKey;
+  const altKey = e.altKey;
 
   // Escape
   if (gs.isEscapeKey(e)) {
@@ -291,6 +292,7 @@ function executeSingle(key, e) {
   }
 
   // --- Select line (x) — Helix noun: select the whole line ---
+  // Helix x = extend_line_below: pressing x again extends the selection down.
   if (key === "x") {
     if (_pendingOperator) {
       return executeOperatorPendingMotion((count) => {
@@ -301,13 +303,21 @@ function executeSingle(key, e) {
     }
     const count = getCount();
     const cursor = gs.getCursor();
-    gs.setSelectStart({ row: cursor.row, col: 0 });
-    // Select count lines
-    const endRow = Math.min(cursor.row + count - 1, tb.getLineCount() - 1);
-    const endCol = tb.getLineLength(endRow);
-    gs.setSelectEnd({ row: endRow, col: endCol });
+    if (gs.hasSelection() && count <= 1) {
+      // Already selected — extend one line further down
+      const sel = gs.getSelectionRange();
+      const endRow = Math.min(sel.endRow + 1, tb.getLineCount() - 1);
+      gs.setSelectEnd({ row: endRow, col: tb.getLineLength(endRow) });
+      tb.moveCursor(endRow, 0);
+    } else {
+      gs.setSelectStart({ row: cursor.row, col: 0 });
+      // Select count lines
+      const endRow = Math.min(cursor.row + count - 1, tb.getLineCount() - 1);
+      const endCol = tb.getLineLength(endRow);
+      gs.setSelectEnd({ row: endRow, col: endCol });
+      tb.moveCursor(cursor.row, 0);
+    }
     gs.setUsedSelectLine(true);
-    tb.moveCursor(cursor.row, 0);
     resetCount();
     gs.clearCommandLog();
     return { handled: true, selected: true };
@@ -433,8 +443,9 @@ function executeSingle(key, e) {
     gs.clearCommandLog();
     return { handled: true };
   }
-  if (key === "U" && ctrlKey) {
-    // Redo: pop from redo stack, push current to undo (without clearing redo), restore
+  if (key === "U") {
+    // Redo (Helix binds plain U; Ctrl+U kept as an alias for muscle memory):
+    // pop from redo stack, push current to undo (without clearing redo), restore
     const nextState = gs.popRedo();
     if (nextState) {
       gs.pushUndoNoClear(gs.cloneState());
@@ -446,6 +457,36 @@ function executeSingle(key, e) {
     resetCount();
     gs.clearCommandLog();
     return { handled: true };
+  }
+
+  // --- Repeat last motion (Alt-.) — Helix binding for repeating f/F/t/T ---
+  if (key === "." && altKey) {
+    if (_lastFindChar && _lastFindDir) {
+      const c = gs.getCursor();
+      let r = null;
+      if (_lastFindDir === "f") {
+        r = tb.findCharForward(c.row, c.col, _lastFindChar, true);
+      } else if (_lastFindDir === "F") {
+        r = tb.findCharBackward(c.row, c.col, _lastFindChar, true);
+      } else if (_lastFindDir === "t") {
+        // cursor rests before the target char; search past it for the next one
+        r = tb.findCharForward(c.row, c.col + 1, _lastFindChar, true);
+        if (r) r = { row: r.row, col: Math.max(0, r.col - 1) };
+      } else if (_lastFindDir === "T") {
+        // cursor rests after the target char; search before it
+        r = tb.findCharBackward(c.row, c.col - 1, _lastFindChar, true);
+        if (r) {
+          r = { row: r.row, col: Math.min(tb.getLineLength(r.row), r.col + 1) };
+        }
+      }
+      if (r && !(r.row === c.row && r.col === c.col)) {
+        tb.moveCursor(r.row, r.col);
+        gs.setDesiredCol(r.col);
+      }
+    }
+    resetCount();
+    gs.clearCommandLog();
+    return { handled: true, moved: true };
   }
 
   // --- Dot repeat ---
@@ -584,7 +625,24 @@ function executeBuffered(key, e) {
       return { handled: true, moved: true };
     }
     if (key === "h") {
-      // gh — go to line start (first non-blank)
+      // gh — go to line start, column 0 (Helix goto_line_start)
+      _buffer = [];
+      if (_pendingOperator) {
+        const op = _pendingOperator;
+        _pendingOperator = null;
+        const c = gs.getCursor();
+        gs.setSelectStart({ row: c.row, col: c.col });
+        gs.setSelectEnd({ row: c.row, col: 0 });
+        resetCount();
+        return executeOperator(op);
+      }
+      tb.moveCursor(gs.getCursor().row, 0);
+      gs.setDesiredCol(0);
+      gs.clearCommandLog();
+      return { handled: true, moved: true };
+    }
+    if (key === "s") {
+      // gs — go to first non-whitespace char of line (Helix goto_first_nonwhitespace)
       const line = tb.getLine(gs.getCursor().row);
       const firstNonBlank = line.search(/\S/);
       _buffer = [];
@@ -593,7 +651,7 @@ function executeBuffered(key, e) {
         _pendingOperator = null;
         const c = gs.getCursor();
         const targetCol = firstNonBlank >= 0 ? firstNonBlank : 0;
-        gs.setSelectStart({ row: c.row, col: 0 });
+        gs.setSelectStart({ row: c.row, col: c.col });
         gs.setSelectEnd({ row: c.row, col: targetCol });
         resetCount();
         return executeOperator(op);
@@ -619,6 +677,28 @@ function executeBuffered(key, e) {
       }
       tb.moveCursor(row, Math.max(0, tb.getLineLength(row) - 1));
       gs.setDesiredCol(gs.getCursor().col);
+      gs.clearCommandLog();
+      return { handled: true, moved: true };
+    }
+    if (key === "G") {
+      // G — go to line <count> (Helix); without a count, go to last line
+      _buffer = [];
+      const rawCount = gs.getCountBuffer();
+      const lines = tb.getLineCount();
+      const targetRow = rawCount
+        ? Math.min(Math.max(1, parseInt(rawCount, 10) || 1) - 1, lines - 1)
+        : lines - 1;
+      resetCount();
+      if (_pendingOperator) {
+        const op = _pendingOperator;
+        _pendingOperator = null;
+        const c = gs.getCursor();
+        gs.setSelectStart({ row: c.row, col: c.col });
+        gs.setSelectEnd({ row: targetRow, col: 0 });
+        return executeOperator(op);
+      }
+      tb.moveCursor(targetRow, 0);
+      gs.setDesiredCol(0);
       gs.clearCommandLog();
       return { handled: true, moved: true };
     }
@@ -662,7 +742,15 @@ function executeBuffered(key, e) {
           resetCount();
           return executeOperator(op);
         }
-        tb.moveCursor(result.row, result.col);
+        tb.moveCursor(
+          result.row,
+          buf === "t"
+            ? Math.max(0, result.col - 1)
+            : buf === "T"
+            ? Math.min(tb.getLineLength(result.row), result.col + 1)
+            : result.col,
+        );
+        gs.setDesiredCol(gs.getCursor().col);
         gs.clearCommandLog();
         return { handled: true, moved: true };
       }
