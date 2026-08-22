@@ -25,6 +25,8 @@ function loadLevel(index) {
   } else {
     gs.setCursor({ row: 0, col: 0 });
   }
+  // mirror event-handlers.loadLevel
+  gs.setDesiredCol(gs.getCursor().col);
   hc.reset();
   return level;
 }

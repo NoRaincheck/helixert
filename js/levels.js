@@ -110,7 +110,7 @@ export const levels = [
     },
     commands: ["j", "k", "3"],
     par: 4,
-    wizard: 2,
+    wizard: 4,
   },
 
   // ============================================================
@@ -190,7 +190,7 @@ export const levels = [
     },
     commands: ["w", "ge"],
     par: 5,
-    wizard: 3,
+    wizard: 4,
   },
   {
     world: 1,
@@ -257,7 +257,7 @@ export const levels = [
     },
     commands: ["x", "d"],
     par: 2,
-    wizard: 1,
+    wizard: 2,
   },
   {
     world: 2,
@@ -281,7 +281,7 @@ export const levels = [
     },
     commands: ["x", "d"],
     par: 6,
-    wizard: 3,
+    wizard: 5,
   },
   {
     world: 2,
@@ -346,7 +346,7 @@ export const levels = [
     },
     commands: ["r"],
     par: 2,
-    wizard: 1,
+    wizard: 2,
   },
   {
     world: 3,
@@ -362,8 +362,8 @@ export const levels = [
       s.cursor = { row: 0, col: 0 };
     },
     commands: ["r", "l"],
-    par: 10,
-    wizard: 6,
+    par: 11,
+    wizard: 11,
   },
   {
     world: 3,
@@ -381,7 +381,7 @@ export const levels = [
     },
     commands: ["v", "l", "d", "p"],
     par: 4,
-    wizard: 3,
+    wizard: 4,
   },
   {
     world: 3,
@@ -399,7 +399,7 @@ export const levels = [
     },
     commands: ["r", "x", "d"],
     par: 5,
-    wizard: 3,
+    wizard: 4,
   },
   {
     world: 3,
@@ -437,7 +437,7 @@ export const levels = [
     },
     commands: ["f"],
     par: 2,
-    wizard: 1,
+    wizard: 2,
   },
   {
     world: 4,
@@ -453,7 +453,7 @@ export const levels = [
     },
     commands: ["F"],
     par: 2,
-    wizard: 1,
+    wizard: 2,
   },
   {
     world: 4,
@@ -463,13 +463,13 @@ export const levels = [
     initialContent: [
       "(content here)",
     ],
-    target: { row: 0, col: 13 },
+    target: { row: 0, col: 12 }, // just before the closing paren, where t) lands
     setup: (s) => {
       s.cursor = { row: 0, col: 0 };
     },
     commands: ["t"],
     par: 2,
-    wizard: 1,
+    wizard: 2,
   },
   {
     world: 4,
@@ -527,7 +527,7 @@ export const levels = [
     },
     commands: ["i", "Esc"],
     par: 14,
-    wizard: 12,
+    wizard: 14,
   },
   {
     world: 5,
@@ -636,7 +636,7 @@ export const levels = [
     },
     commands: ["v", "y", "p"],
     par: 6,
-    wizard: 4,
+    wizard: 5,
   },
   {
     world: 6,
@@ -657,7 +657,7 @@ export const levels = [
     },
     commands: ["x", "d"],
     par: 2,
-    wizard: 1,
+    wizard: 2,
   },
   {
     world: 6,
@@ -675,7 +675,7 @@ export const levels = [
     },
     commands: ["v", "d"],
     par: 4,
-    wizard: 2,
+    wizard: 3,
   },
   {
     world: 6,
@@ -790,7 +790,7 @@ export const levels = [
     },
     commands: ["/", "n"],
     par: 5,
-    wizard: 3,
+    wizard: 4,
   },
 
   // ============================================================
@@ -812,7 +812,7 @@ export const levels = [
     },
     commands: ["c", "w", "l", "."],
     par: 18,
-    wizard: 14,
+    wizard: 15,
   },
   {
     world: 8,
@@ -863,8 +863,8 @@ export const levels = [
       s.cursor = { row: 0, col: 0 };
     },
     commands: ["3", "w", "j"],
-    par: 4,
-    wizard: 2,
+    par: 5,
+    wizard: 5,
   },
   {
     world: 8,
@@ -884,7 +884,7 @@ export const levels = [
     },
     commands: ["r", "l", "i", "Esc"],
     par: 10,
-    wizard: 7,
+    wizard: 10,
   },
 ];
 

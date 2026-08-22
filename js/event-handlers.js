@@ -78,6 +78,10 @@ export function loadLevel(index) {
     gs.setCursor(state.cursor);
   }
 
+  // Reset vertical-movement column to the level's starting cursor so a
+  // stale value from the previous level can't skew the first j/k.
+  gs.setDesiredCol(gs.getCursor().col);
+
   saveCurrentWorld();
   updateUI();
 }
