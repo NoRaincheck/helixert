@@ -153,7 +153,7 @@ describe("helixCommands", () => {
       assertEquals(gs.getContent(), [" world foo"]);
     });
 
-    it("dd x deletes the line", () => {
+    it("d then x (select-line motion) deletes the line", () => {
       setupLevel(["keep", "delete me", "keep"], { row: 1, col: 0 });
       press("d");
       press("x");
@@ -675,6 +675,147 @@ describe("helixCommands", () => {
       // paste the deleted text back on the empty row
       press("p");
       assertEquals(gs.getContent(), ["filler", "precious"]);
+    });
+  });
+
+  describe("helix compliance: redo with U", () => {
+    it("plain U redoes the last undone change", () => {
+      setupLevel(["line one", "line two"], { row: 0, col: 0 });
+      press("x");
+      press("d");
+      assertEquals(gs.getContent(), ["line two"]);
+      press("u");
+      assertEquals(gs.getContent(), ["line one", "line two"]);
+      press("U");
+      assertEquals(gs.getContent(), ["line two"]);
+    });
+
+    it("Ctrl+U still works as a redo alias", () => {
+      setupLevel(["abc"], { row: 0, col: 0 });
+      press("x");
+      press("d");
+      assertEquals(gs.getContent(), [""]);
+      press("u");
+      assertEquals(gs.getContent(), ["abc"]);
+      press("U", true);
+      assertEquals(gs.getContent(), [""]);
+    });
+  });
+
+  describe("helix compliance: G goto line", () => {
+    it("G without count goes to the last line", () => {
+      setupLevel(["a", "b", "c"], { row: 0, col: 0 });
+      press("g");
+      press("G");
+      assertEquals(gs.getCursor(), { row: 2, col: 0 });
+    });
+
+    it("3G goes to line 3", () => {
+      setupLevel(["a", "b", "c", "d", "e"], { row: 0, col: 0 });
+      press("3");
+      press("g");
+      press("G");
+      assertEquals(gs.getCursor(), { row: 2, col: 0 });
+    });
+
+    it("G with out-of-range count clamps to last line", () => {
+      setupLevel(["a", "b"], { row: 0, col: 0 });
+      press("9");
+      press("g");
+      press("G");
+      assertEquals(gs.getCursor(), { row: 1, col: 0 });
+    });
+  });
+
+  describe("helix compliance: Alt-. repeats last find motion", () => {
+    function pressAltDot() {
+      const event = { key: ".", ctrlKey: false, altKey: true, metaKey: false };
+      return hc.execute(".", event);
+    }
+
+    it("repeats f forward", () => {
+      setupLevel(["hello world hello"], { row: 0, col: 0 });
+      press("f");
+      press("o");
+      assertEquals(gs.getCursor().col, 4);
+      pressAltDot();
+      assertEquals(gs.getCursor().col, 7);
+    });
+
+    it("repeats t forward", () => {
+      setupLevel(["hello world hello"], { row: 0, col: 0 });
+      press("t");
+      press("o");
+      assertEquals(gs.getCursor().col, 3);
+      pressAltDot();
+      assertEquals(gs.getCursor().col, 6);
+    });
+
+    it("repeats F backward", () => {
+      setupLevel(["abcabc"], { row: 0, col: 5 });
+      press("F");
+      press("b");
+      assertEquals(gs.getCursor().col, 4);
+      pressAltDot();
+      assertEquals(gs.getCursor().col, 1);
+    });
+
+    it("plain dot still does dot-repeat, not find repeat", () => {
+      setupLevel(["aa aa"], { row: 0, col: 0 });
+      press("f");
+      press("a");
+      pressAltDot();
+      assertEquals(gs.getCursor().col, 3);
+      press(".");
+      // No last change recorded — content and cursor unchanged
+      assertEquals(gs.getCursor().col, 3);
+      assertEquals(gs.getContent(), ["aa aa"]);
+    });
+  });
+
+  describe("helix compliance: repeated x extends selection", () => {
+    it("second x extends selection to the next line", () => {
+      setupLevel(["one", "two", "three"], { row: 0, col: 0 });
+      press("x");
+      assertEquals(gs.getSelectionRange().endRow, 0);
+      press("x");
+      assertEquals(gs.getSelectionRange().endRow, 1);
+      assertEquals(gs.getSelectionRange().startRow, 0);
+      press("x");
+      assertEquals(gs.getSelectionRange().endRow, 2);
+    });
+
+    it("extended selection deletes multiple lines", () => {
+      setupLevel(["one", "two", "three"], { row: 0, col: 0 });
+      press("x");
+      press("x");
+      press("d");
+      assertEquals(gs.getContent(), ["three"]);
+    });
+
+    it("extension clamps at the last line", () => {
+      setupLevel(["one", "two"], { row: 0, col: 0 });
+      press("x");
+      press("x");
+      press("x");
+      press("x");
+      assertEquals(gs.getSelectionRange().endRow, 1);
+    });
+  });
+
+  describe("helix compliance: gh goes to col 0, gs to first non-blank", () => {
+    it("gh goes to column 0 even on indented lines", () => {
+      setupLevel(["   indented"], { row: 0, col: 6 });
+      press("g");
+      press("h");
+      assertEquals(gs.getCursor().col, 0);
+    });
+
+    it("gs goes to the first non-whitespace character", () => {
+      setupLevel(["   indented"], { row: 0, col: 6 });
+      press("g");
+      press("s");
+      assertEquals(gs.getCursor().col, 3);
     });
   });
 });

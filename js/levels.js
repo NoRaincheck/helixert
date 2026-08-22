@@ -287,7 +287,7 @@ export const levels = [
     world: 2,
     name: "Fix the Chocolate",
     instructions:
-      'Move to each <kbd class="kbd">!</kbd> and press <kbd class="kbd">d</kbd> to delete it.',
+      'Select the run of <kbd class="kbd">!</kbd> with <kbd class="kbd">v</kbd>, extend with <kbd class="kbd">l</kbd>, then press <kbd class="kbd">d</kbd> to delete it.',
     initialContent: [
       "choc!!!!olate",
       "strawberry",
@@ -299,9 +299,9 @@ export const levels = [
     setup: (s) => {
       s.cursor = { row: 0, col: 4 };
     },
-    commands: ["h", "l", "d"],
-    par: 5,
-    wizard: 3,
+    commands: ["v", "l", "d"],
+    par: 6,
+    wizard: 6,
   },
   {
     world: 2,
@@ -493,7 +493,7 @@ export const levels = [
     world: 4,
     name: "The Grand Round",
     instructions:
-      'Combine <kbd class="kbd">f</kbd>, <kbd class="kbd">F</kbd>, <kbd class="kbd">;</kbd> to navigate. Find and replace all typos.',
+      'Combine <kbd class="kbd">f</kbd>, <kbd class="kbd">F</kbd> and repeat with <kbd class="kbd">Alt-.</kbd> to navigate. Find and replace all typos.',
     initialContent: [
       "fix ths and ths and ths",
     ],
@@ -818,7 +818,7 @@ export const levels = [
     world: 8,
     name: "Undo and Redo",
     instructions:
-      'Make a change, undo it with <kbd class="kbd">u</kbd>, then redo with <kbd class="kbd">Ctrl+U</kbd>. The text should end up changed.',
+      'Make a change, undo it with <kbd class="kbd">u</kbd>, then redo with <kbd class="kbd">U</kbd>. The text should end up changed.',
     initialContent: [
       "Original text here",
     ],
@@ -828,9 +828,9 @@ export const levels = [
     setup: (s) => {
       s.cursor = { row: 0, col: 0 };
     },
-    commands: ["r", "u"],
-    par: 5,
-    wizard: 3,
+    commands: ["c", "u", "U"],
+    par: 12,
+    wizard: 12,
   },
   {
     world: 8,

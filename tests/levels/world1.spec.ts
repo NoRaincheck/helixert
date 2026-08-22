@@ -22,8 +22,9 @@ test.describe("World 1 — Navigation", () => {
     await goToLevel(page, 5);
     await page.locator("#editor-input").focus();
     // "The quick brown" / "fox jumps over" / "the lazy dog", target (2,9)
-    // w×3 to "brown", j, w×2 to "over", j, w×2 to "lazy"
-    await pressKeys(page, ["w", "w", "w", "j", "w", "w", "j", "w", "w"]);
+    // w×2 to "brown", j keeps col (lands on "over"), w wraps to line 3,
+    // w to "lazy", j (no-op on last line), w to "dog"
+    await pressKeys(page, ["w", "w", "j", "w", "w", "j", "w"]);
     const pos = await getCursorPos(page);
     expect(pos.row).toBe(2);
     expect(pos.col).toBe(9);

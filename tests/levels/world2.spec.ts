@@ -4,6 +4,7 @@ import {
   getEditorContent,
   getLevelIndicator,
   getMode,
+  getStatusBar,
   goToLevel,
   goToWorld,
   pressEscape,
@@ -48,18 +49,18 @@ test.describe("World 2 — Select & Delete", () => {
     await page.locator("#editor-input").focus();
     // Delete "bread — expired" line
     await pressKeys(page, ["x", "d"]);
-    // Delete "cheese — expired" line
-    await pressKeys(page, ["x", "d"]);
+    // Cursor lands on "eggs"; move down to "cheese — expired" and delete it
+    await pressKeys(page, ["j", "x", "d"]);
     const content = await getEditorContent(page);
     expect(content).toEqual(["milk — fresh", "eggs — fresh", "butter — fresh"]);
   });
 
-  test("2-3 Fix the Chocolate: delete individual characters", async ({ page }) => {
+  test("2-3 Fix the Chocolate: select-mode delete of characters", async ({ page }) => {
     await goToWorld(page, 2);
     await goToLevel(page, 13);
     await page.locator("#editor-input").focus();
-    // Delete 5 exclamation marks
-    await pressKeys(page, ["d", "d", "d", "d", "d"]);
+    // Select the run of '!' chars with v + l, then delete with d
+    await pressKeys(page, ["v", "l", "l", "l", "l", "d"]);
     const content = await getEditorContent(page);
     expect(content).toEqual(["chocolate", "strawberry"]);
   });
@@ -125,15 +126,17 @@ test.describe("World 2 — Select & Delete", () => {
     expect(selectedAfter).toBe(0);
   });
 
-  test("2-9 Delete without selection deletes character under cursor", async ({ page }) => {
+  test("2-9 d without selection waits for a motion (operator-pending)", async ({ page }) => {
     await goToWorld(page, 2);
     await goToLevel(page, 13);
     await page.locator("#editor-input").focus();
-    // d without x should delete the character under cursor
+    // Bare d no longer deletes — it waits for a motion (status bar shows it)
     const contentBefore = await getEditorContent(page);
     await pressKeys(page, ["d"]);
     const contentAfter = await getEditorContent(page);
-    expect(contentAfter[0]).not.toEqual(contentBefore[0]);
+    expect(contentAfter).toEqual(contentBefore);
+    const status = await getStatusBar(page);
+    expect(status.toLowerCase()).toContain("d");
   });
 
   test("2-10 Multiple deletes reduce line count", async ({ page }) => {
