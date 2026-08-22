@@ -10,8 +10,8 @@ This game uses **Helix-style** keybindings, NOT standard Vim. Helix uses
 code, tests, or level descriptions.**
 
 **WARNING: `$` and `^` are NOT valid Helix commands. They are Vim motions. Never
-use them in code, tests, or level descriptions.** In real Helix, end-of-line and
-first-non-blank are accessed differently.
+use them in code, tests, or level descriptions.** This engine follows Helix:
+end-of-line is `gl`, line start is `gh`, first non-blank is `gs`.
 
 ### Command order
 
@@ -24,31 +24,30 @@ first-non-blank are accessed differently.
 
 ### Key commands
 
-| Action                 | Helix                                  |
-| ---------------------- | -------------------------------------- |
-| Select line            | `x`                                    |
-| Select character range | `v` enters SELECT mode; move to extend |
-| Delete selection       | `d` or `x` in SELECT mode              |
-| Yank selection         | `y` in SELECT mode                     |
-| Delete inside word     | `miw` → `d`                            |
-| Delete around word     | `maw` → `d`                            |
-| Undo                   | `u`                                    |
-| Redo                   | `U`                                    |
+All worlds run through the single engine in `js/helixCommands.js`.
 
-### World 2 (TextEditScene) uses a separate engine
-
-World 2 levels run through `TextCommands` (`js/engine/textCommands.js`), NOT
-`HelixCommands`. The command set is smaller:
-
-- `x` selects the whole line (Helix noun-verb: `x` selects, then `d` deletes)
-- No `v` for character-range selection (only line selection via `x`)
-- No `m` (match) command
-- No `Space + ?` command palette
-- `dd` falls through to single-char delete (no line delete)
-
-When writing descriptions for World 2 levels, only reference commands that exist
-in `textCommands.js`.
+| Action                        | Helix                                       |
+| ----------------------------- | ------------------------------------------- |
+| Select line                   | `x`                                         |
+| Extend selection              | `x` extends an existing selection           |
+| Select character range        | `v` enters SELECT mode; move to extend      |
+| Delete selection              | `d` or `x` in SELECT mode                   |
+| Yank selection                | `y` in SELECT mode                          |
+| Change selection              | `c` (also operator-pending: `cw`, `dw`, …)  |
+| Paste                         | `p`                                         |
+| Replace character             | `r{char}`                                   |
+| End of line / line start      | `gl` / `gh`; first non-blank is `gs`        |
+| First / last line             | `gg` / `ge`; goto line N with `{N}G`        |
+| Find / till character         | `f`, `F`, `t`, `T`; repeat with `Alt-.`     |
+| Search                        | `/` forward, `?` backward; `n`/`N` to cycle |
+| Select all                    | `%`                                         |
+| Select search matches         | `s` then query                              |
+| Match bracket                 | `m`                                         |
+| Dot repeat                    | `.` replays the last change                 |
+| Undo / Redo                   | `u` / `U`                                   |
 
 ### Testing
 
-Run tests with: `deno test js/engine/helixCommands.test.js`
+Run engine unit tests with: `deno test js/helixCommands.test.js`
+
+Run end-to-end tests with: `npx playwright test`
