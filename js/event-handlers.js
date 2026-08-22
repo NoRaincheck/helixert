@@ -1,8 +1,8 @@
 // Helixert — Event Handlers & Game Logic
 
 import * as gs from "./gameState.js";
-import * as tb from "./textBuffer.js";
 import * as hc from "./helixCommands.js";
+import { evaluateWinCondition } from "./winCondition.js";
 import { getLevelCount, getLevelsForWorld, levels, worlds } from "./levels.js";
 import {
   createLevelButtons,
@@ -78,6 +78,10 @@ export function loadLevel(index) {
     gs.setCursor(state.cursor);
   }
 
+  // Reset vertical-movement column to the level's starting cursor so a
+  // stale value from the previous level can't skew the first j/k.
+  gs.setDesiredCol(gs.getCursor().col);
+
   saveCurrentWorld();
   updateUI();
 }
@@ -85,38 +89,8 @@ export function loadLevel(index) {
 // --- Win condition check ---
 export function checkWinCondition() {
   const level = levels[gs.getCurrentLevel()];
-  if (!level) return;
 
-  let won = false;
-
-  if (level.target) {
-    const cursor = gs.getCursor();
-    if (level.targetWord) {
-      const range = tb.getWordRangeAt(level.target.row, level.target.col);
-      won = range && cursor.row === level.target.row &&
-        cursor.col >= range.start && cursor.col < range.end;
-    } else {
-      won = cursor.row === level.target.row && cursor.col === level.target.col;
-    }
-  } else if (level.targetText) {
-    const content = gs.getContent();
-    won = content[level.targetText.line] === level.targetText.text &&
-      gs.getMode() === "NORMAL";
-  } else if (level.targetContent) {
-    won = tb.isComplete(level.targetContent);
-  } else if (level.validation) {
-    const state = {
-      content: gs.getContent(),
-      cursor: gs.getCursor(),
-      mode: gs.getMode(),
-      usedSelectLine: gs.getUsedSelectLine(),
-      usedSelectMode: gs.getUsedSelectMode(),
-      usedInsertMode: gs.getUsedInsertMode(),
-      usedSearch: gs.getUsedSearch(),
-      usedFindChar: gs.getUsedFindChar(),
-    };
-    won = level.validation(state);
-  }
+  const won = evaluateWinCondition(level);
 
   if (won) {
     _completedLevels.add(gs.getCurrentLevel());

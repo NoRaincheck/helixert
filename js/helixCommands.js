@@ -1147,3 +1147,95 @@ function replayChange(change) {
     gs.setMode("NORMAL");
   }
 }
+
+// --- Search key handling (moved from main.js so search is headless-testable) ---
+// Handles keystrokes while SEARCH mode is active. Returns:
+//   { handled: boolean, checkWin: boolean }
+// The caller (main.js) performs updateUI() and, when checkWin is true,
+// checkWinCondition() — identical to the previous inline behavior.
+export function executeSearchKey(e) {
+  const key = e.key;
+
+  if (gs.isEscapeKey(e)) {
+    gs.setSearchMode(false);
+    gs.setSearchSelectMode(false);
+    gs.setSearchQuery("");
+    return { handled: true, checkWin: false };
+  }
+
+  if (key === "Backspace") {
+    const q = gs.getSearchQuery();
+    gs.setSearchQuery(q.slice(0, -1));
+    return { handled: true, checkWin: false };
+  }
+
+  if (key === "Enter") {
+    const query = gs.getSearchQuery();
+    gs.setLastSearchQuery(query);
+    gs.setSearchMode(false);
+    gs.setCurrentMatchIndex(-1);
+
+    const matches = tb.computeSearchMatches(query);
+    gs.setSearchMatches(matches);
+
+    // Search-select mode: create selection on first match
+    if (gs.getSearchSelectMode()) {
+      gs.setSearchSelectMode(false);
+      if (matches.length > 0) {
+        const m = matches[0];
+        gs.setSelectStart({ row: m.row, col: m.start });
+        gs.setSelectEnd({ row: m.row, col: m.end });
+        tb.moveCursor(m.row, m.start);
+        return { handled: true, checkWin: true };
+      }
+      return { handled: true, checkWin: false };
+    }
+
+    // Jump to first match in the search direction (with wrap)
+    if (matches.length > 0) {
+      const cursor = gs.getCursor();
+      const direction = gs.getLastSearchDirection();
+      let bestIdx = -1;
+
+      if (direction === "forward") {
+        for (let i = 0; i < matches.length; i++) {
+          const m = matches[i];
+          if (
+            m.row > cursor.row ||
+            (m.row === cursor.row && m.start > cursor.col)
+          ) {
+            bestIdx = i;
+            break;
+          }
+        }
+        if (bestIdx === -1) bestIdx = 0; // wrap
+      } else {
+        for (let i = matches.length - 1; i >= 0; i--) {
+          const m = matches[i];
+          if (
+            m.row < cursor.row ||
+            (m.row === cursor.row && m.start < cursor.col)
+          ) {
+            bestIdx = i;
+            break;
+          }
+        }
+        if (bestIdx === -1) bestIdx = matches.length - 1; // wrap
+      }
+
+      gs.setCurrentMatchIndex(bestIdx);
+      const m = matches[bestIdx];
+      tb.moveCursor(m.row, m.start);
+      return { handled: true, checkWin: true };
+    }
+
+    return { handled: true, checkWin: false };
+  }
+
+  if (key.length === 1 && !e.ctrlKey && !e.altKey) {
+    gs.setSearchQuery(gs.getSearchQuery() + key);
+    return { handled: true, checkWin: false };
+  }
+
+  return { handled: false, checkWin: false };
+}
