@@ -32,6 +32,8 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - name: Install wasm toolchain deps
         run: sudo apt-get update && sudo apt-get install -y lld clang
+      - name: Fetch locked packages
+        run: blood pkg fetch
       - name: Build WASM engine
         run: blood build core --target wasm32-unknown-unknown --emit cdylib -o helixert.wasm
       - name: Assemble dist
