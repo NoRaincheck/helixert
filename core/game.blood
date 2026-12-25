@@ -1,0 +1,680 @@
+namespace helixert.core
+
+// Helixert — game state: the Game struct, undo/redo history, win condition,
+// and the line-based serialization protocol shared by the WASM FFI hosts.
+//
+// Protocol sketch (one entry per line, positional raw lines after counts):
+//   N:<n>            then n raw content lines
+//   CR:/DS:/MD:/LV:  cursor row,col / desired col / mode / level
+//   HS:/SS:/SE:      has selection / sel_start / sel_end
+//   EX:<r>,<s>,<e>   extra `s` matches (repeatable)
+//   OP:/RP:/SP:/CN:  operator / replace pending / session pushed / count
+//   LG:/BF:/YK:      log / buffer / yank (escaped)
+//   SM:/SQ:/QY:/LQ:/LD:/MT:/MM:/MI:  search state
+//   USL:/WN:/DK:/DR:/DC:/DI:/MK:/MC:/MS:  level flag, won, dot, motion, match
+//   UN:<k> + k raw lines + UC:/UY:   undo snapshots (repeatable)
+//   RN:<k> + k raw lines + RC:/RY:   redo snapshots (repeatable)
+// Escaping (esc/unesc) maps `\` -> `\\` and newline -> `\n` so escaped
+// payloads never contain a raw newline.
+
+pub struct Snap {
+    pub content: Vec<str>
+    pub cursor: Pos
+    pub yank: str
+}
+
+pub struct Game {
+    pub content: Vec<str>
+    pub cursor: Pos
+    pub desired: u64
+    pub mode: u64 // 0 NORMAL, 1 INSERT, 2 SELECT, 3 MATCH
+    pub level: u64
+    pub has_sel: bool
+    pub sel_start: Pos
+    pub sel_end: Pos
+    pub extras: Vec<(u64, u64, u64)>
+    pub operator: u64 // 0 none, 1 d, 2 y, 3 c
+    pub replace_pending: bool
+    pub session_pushed: bool
+    pub count: u64
+    pub log: str
+    pub buffer: str
+    pub yank: str
+    pub undo: Vec<Snap>
+    pub redo: Vec<Snap>
+    pub search_mode: bool
+    pub search_select: bool
+    pub query: str
+    pub last_query: str
+    pub last_dir: i64 // 1 forward, -1 backward
+    pub matches: Vec<(u64, u64, u64)>
+    pub match_idx: i64
+    pub used_select_line: bool
+    pub won: bool
+    pub dot_kind: u64 // 0 none, 1 delete, 2 replace, 3 change
+    pub dot_sr: u64
+    pub dot_sc: u64
+    pub dot_er: u64
+    pub dot_ec: u64
+    pub dot_ch: u8
+    pub dot_ins: str
+    pub mot_kind: u64 // 0 none, 1 f, 2 F, 3 t, 4 T
+    pub mot_ch: u8
+    pub match_sub: u64 // 0 none, 1 mi pending, 2 ma pending
+}
+
+// --- Escaping ---
+
+pub fn esc(s: str) -> str {
+    let len = s.len()
+    let out = ""
+    loop (i: u64 = 0) {
+        if i >= len { break out }
+        let b = s.byte(i)
+        if b == 92u8 {
+            out.push("\\\\")
+            continue(i + 1)
+        }
+        if b == 10u8 {
+            out.push("\\n")
+            continue(i + 1)
+        }
+        // run until the next special byte (ASCII specials never split UTF-8)
+        let j = i
+        while j < len {
+            let bb = s.byte(j)
+            if bb == 92u8 || bb == 10u8 { break }
+            j = j + 1
+        }
+        out.push(s[i..j].clone())
+        continue(j)
+    }
+}
+
+pub fn unesc(s: str) -> str {
+    let len = s.len()
+    let out = ""
+    loop (i: u64 = 0) {
+        if i >= len { break out }
+        let b = s.byte(i)
+        if b == 92u8 && i + 1 < len {
+            let n = s.byte(i + 1)
+            if n == 110u8 {
+                out.push("\n")
+                continue(i + 2)
+            }
+            if n == 92u8 {
+                out.push("\\")
+                continue(i + 2)
+            }
+            out.push("\\")
+            continue(i + 1)
+        }
+        if b == 92u8 {
+            out.push("\\")
+            continue(i + 1)
+        }
+        let j = i
+        while j < len && s.byte(j) != 92u8 { j = j + 1 }
+        out.push(s[i..j].clone())
+        continue(j)
+    }
+}
+
+// --- Parsing helpers ---
+
+fn pu(s: str) -> u64 {
+    std.num.parse_u64(s) ?? 0
+}
+
+fn pi(s: str) -> i64 {
+    std.num.parse_i64(s) ?? 0
+}
+
+fn pair(s: str) -> Pos {
+    let p = s.split(",")
+    if p.len() < 2 { return pos(0, 0) }
+    pos(pu(p[0].clone()), pu(p[1].clone()))
+}
+
+fn quad(s: str) -> (u64, u64, u64, u64) {
+    let p = s.split(",")
+    if p.len() < 4 { return (0, 0, 0, 0) }
+    (pu(p[0].clone()), pu(p[1].clone()), pu(p[2].clone()), pu(p[3].clone()))
+}
+
+fn triple(s: str) -> (u64, u64, u64) {
+    let p = s.split(",")
+    if p.len() < 3 { return (0, 0, 0) }
+    (pu(p[0].clone()), pu(p[1].clone()), pu(p[2].clone()))
+}
+
+// --- Construction ---
+
+pub fn blank_game() -> Game {
+    Game {
+        content: [""],
+        cursor: pos(0, 0),
+        desired: 0,
+        mode: 0,
+        level: 0,
+        has_sel: false,
+        sel_start: pos(0, 0),
+        sel_end: pos(0, 0),
+        extras: [],
+        operator: 0,
+        replace_pending: false,
+        session_pushed: false,
+        count: 0,
+        log: "",
+        buffer: "",
+        yank: "",
+        undo: [],
+        redo: [],
+        search_mode: false,
+        search_select: false,
+        query: "",
+        last_query: "",
+        last_dir: 1,
+        matches: [],
+        match_idx: -1,
+        used_select_line: false,
+        won: false,
+        dot_kind: 0,
+        dot_sr: 0,
+        dot_sc: 0,
+        dot_er: 0,
+        dot_ec: 0,
+        dot_ch: 0u8,
+        dot_ins: "",
+        mot_kind: 0,
+        mot_ch: 0u8,
+        match_sub: 0,
+    }
+}
+
+pub fn new_game(level_idx: u64) -> Game {
+    let lv = level(level_idx)
+    let g = blank_game()
+    g.content = lv.content.clone()
+    g.cursor = pos(lv.start_row, lv.start_col)
+    g.desired = lv.start_col
+    g.level = level_idx
+    g.won = won_now(g)
+    g
+}
+
+// --- History ---
+
+pub fn snap(g: Game) -> Snap {
+    Snap { content: g.content.clone(), cursor: g.cursor, yank: g.yank.clone() }
+}
+
+fn trim_undo(move u: Vec<Snap>) -> Vec<Snap> {
+    if u.len() <= 200 { return u }
+    let start = u.len() - 200
+    let out: Vec<Snap> = []
+    let i = start
+    while i < u.len() {
+        out.push(u[i].clone())
+        i = i + 1
+    }
+    out
+}
+
+pub fn push_undo(mut g: Game) {
+    let s = snap(g)
+    g.undo.push(s)
+    g.undo = trim_undo(move g.undo)
+    g.redo = []
+}
+
+pub fn push_undo_no_clear(mut g: Game) {
+    let s = snap(g)
+    g.undo.push(s)
+    g.undo = trim_undo(move g.undo)
+}
+
+pub fn pop_undo(mut g: Game) -> Option<Snap> {
+    if g.undo.is_empty() { return .None }
+    let s = g.undo.pop() ?? Snap { content: [""], cursor: pos(0, 0), yank: "" }
+    .Some(s)
+}
+
+pub fn pop_redo(mut g: Game) -> Option<Snap> {
+    if g.redo.is_empty() { return .None }
+    let s = g.redo.pop() ?? Snap { content: [""], cursor: pos(0, 0), yank: "" }
+    .Some(s)
+}
+
+// Restore a snapshot. Deliberate deviation from the JS engine: snapshots do
+// not carry a mode, so undo/redo always lands in NORMAL (insert sessions are
+// single undo units — see session_pushed).
+pub fn restore(mut g: Game, move s: Snap) {
+    g.content = s.content
+    g.cursor = s.cursor
+    g.yank = s.yank
+    g.mode = 0
+    g.session_pushed = false
+}
+
+pub fn do_undo(mut g: Game) {
+    let prev = pop_undo(mut g)
+    match prev {
+        .Some(p) => {
+            let cur = snap(g)
+            g.redo.push(cur)
+            restore(mut g, move p)
+        },
+        .None => (),
+    }
+    g.count = 0
+    g.log = ""
+}
+
+pub fn do_redo(mut g: Game) {
+    let next = pop_redo(mut g)
+    match next {
+        .Some(p) => {
+            push_undo_no_clear(mut g)
+            restore(mut g, move p)
+        },
+        .None => (),
+    }
+    g.count = 0
+    g.log = ""
+}
+
+// --- Win condition ---
+// Order mirrors js/winCondition.js: target (exact or word-range), targetText
+// (NORMAL mode required), targetContent (normalized). require_select_line is
+// a conjunction (fixes the JS if-else chain that short-circuited it).
+
+pub fn won_now(g: Game) -> bool {
+    let lv = level(g.level)
+    let any = false
+    let ok = true
+    if lv.has_target {
+        any = true
+        if lv.tgt_word {
+            match word_range_strict(g.content, pos(lv.tgt_row, lv.tgt_col)) {
+                .Some(r) => {
+                    if g.cursor.row != lv.tgt_row || g.cursor.col < r.0 || g.cursor.col >= r.1 {
+                        ok = false
+                    }
+                },
+                .None => { ok = false },
+            }
+        } else {
+            if g.cursor.row != lv.tgt_row || g.cursor.col != lv.tgt_col { ok = false }
+        }
+    }
+    if lv.has_target_text {
+        any = true
+        if g.mode != 0 || line_at(g.content, lv.tt_line) != lv.tt_text { ok = false }
+    }
+    if lv.has_target_content {
+        any = true
+        if !is_complete(g.content, lv.tc) { ok = false }
+    }
+    if lv.require_select_line {
+        any = true
+        if !g.used_select_line { ok = false }
+    }
+    if !any { return false }
+    ok
+}
+
+// --- Serialization ---
+
+pub fn encode_state(g: Game) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("N:")
+    b.push_u64(g.content.len())
+    b.push_byte(10u8)
+    let n = g.content.len()
+    let i: u64 = 0
+    while i < n {
+        b.push_str(g.content[i].clone())
+        b.push_byte(10u8)
+        i = i + 1
+    }
+    b.push_str("CR:")
+    b.push_u64(g.cursor.row)
+    b.push_str(",")
+    b.push_u64(g.cursor.col)
+    b.push_byte(10u8)
+    b.push_str("DS:")
+    b.push_u64(g.desired)
+    b.push_byte(10u8)
+    b.push_str("MD:")
+    b.push_u64(g.mode)
+    b.push_byte(10u8)
+    b.push_str("LV:")
+    b.push_u64(g.level)
+    b.push_byte(10u8)
+    b.push_str(if g.has_sel { "HS:1\n" } else { "HS:0\n" })
+    b.push_str("SS:")
+    b.push_u64(g.sel_start.row)
+    b.push_str(",")
+    b.push_u64(g.sel_start.col)
+    b.push_byte(10u8)
+    b.push_str("SE:")
+    b.push_u64(g.sel_end.row)
+    b.push_str(",")
+    b.push_u64(g.sel_end.col)
+    b.push_byte(10u8)
+    let en = g.extras.len()
+    let k: u64 = 0
+    while k < en {
+        let e = g.extras[k].clone()
+        b.push_str("EX:")
+        b.push_u64(e.0)
+        b.push_str(",")
+        b.push_u64(e.1)
+        b.push_str(",")
+        b.push_u64(e.2)
+        b.push_byte(10u8)
+        k = k + 1
+    }
+    b.push_str("OP:")
+    b.push_u64(g.operator)
+    b.push_byte(10u8)
+    b.push_str(if g.replace_pending { "RP:1\n" } else { "RP:0\n" })
+    b.push_str(if g.session_pushed { "SP:1\n" } else { "SP:0\n" })
+    b.push_str("CN:")
+    b.push_u64(g.count)
+    b.push_byte(10u8)
+    b.push_str("LG:")
+    b.push_str(esc(g.log))
+    b.push_byte(10u8)
+    b.push_str("BF:")
+    b.push_str(esc(g.buffer))
+    b.push_byte(10u8)
+    b.push_str("YK:")
+    b.push_str(esc(g.yank))
+    b.push_byte(10u8)
+    b.push_str(if g.search_mode { "SM:1\n" } else { "SM:0\n" })
+    b.push_str(if g.search_select { "SQ:1\n" } else { "SQ:0\n" })
+    b.push_str("QY:")
+    b.push_str(esc(g.query))
+    b.push_byte(10u8)
+    b.push_str("LQ:")
+    b.push_str(esc(g.last_query))
+    b.push_byte(10u8)
+    b.push_str("LD:")
+    b.push_i64(g.last_dir)
+    b.push_byte(10u8)
+    b.push_str("MT:")
+    b.push_u64(g.matches.len())
+    b.push_byte(10u8)
+    let mn = g.matches.len()
+    let m: u64 = 0
+    while m < mn {
+        let e = g.matches[m].clone()
+        b.push_str("MM:")
+        b.push_u64(e.0)
+        b.push_str(",")
+        b.push_u64(e.1)
+        b.push_str(",")
+        b.push_u64(e.2)
+        b.push_byte(10u8)
+        m = m + 1
+    }
+    b.push_str("MI:")
+    b.push_i64(g.match_idx)
+    b.push_byte(10u8)
+    b.push_str(if g.used_select_line { "USL:1\n" } else { "USL:0\n" })
+    b.push_str(if g.won { "WN:1\n" } else { "WN:0\n" })
+    b.push_str("DK:")
+    b.push_u64(g.dot_kind)
+    b.push_byte(10u8)
+    b.push_str("DR:")
+    b.push_u64(g.dot_sr)
+    b.push_str(",")
+    b.push_u64(g.dot_sc)
+    b.push_str(",")
+    b.push_u64(g.dot_er)
+    b.push_str(",")
+    b.push_u64(g.dot_ec)
+    b.push_byte(10u8)
+    b.push_str("DC:")
+    b.push_u64(g.dot_ch.to_u64())
+    b.push_byte(10u8)
+    b.push_str("DI:")
+    b.push_str(esc(g.dot_ins))
+    b.push_byte(10u8)
+    b.push_str("MK:")
+    b.push_u64(g.mot_kind)
+    b.push_byte(10u8)
+    b.push_str("MC:")
+    b.push_u64(g.mot_ch.to_u64())
+    b.push_byte(10u8)
+    b.push_str("MS:")
+    b.push_u64(g.match_sub)
+    b.push_byte(10u8)
+    let un = g.undo.len()
+    let x: u64 = 0
+    while x < un {
+        let s = g.undo[x].clone()
+        b.push_str("UN:")
+        b.push_u64(s.content.len())
+        b.push_byte(10u8)
+        let y: u64 = 0
+        while y < s.content.len() {
+            b.push_str(s.content[y].clone())
+            b.push_byte(10u8)
+            y = y + 1
+        }
+        b.push_str("UC:")
+        b.push_u64(s.cursor.row)
+        b.push_str(",")
+        b.push_u64(s.cursor.col)
+        b.push_byte(10u8)
+        b.push_str("UY:")
+        b.push_str(esc(s.yank))
+        b.push_byte(10u8)
+        x = x + 1
+    }
+    let rn = g.redo.len()
+    let x: u64 = 0
+    while x < rn {
+        let s = g.redo[x].clone()
+        b.push_str("RN:")
+        b.push_u64(s.content.len())
+        b.push_byte(10u8)
+        let y: u64 = 0
+        while y < s.content.len() {
+            b.push_str(s.content[y].clone())
+            b.push_byte(10u8)
+            y = y + 1
+        }
+        b.push_str("RC:")
+        b.push_u64(s.cursor.row)
+        b.push_str(",")
+        b.push_u64(s.cursor.col)
+        b.push_byte(10u8)
+        b.push_str("RY:")
+        b.push_str(esc(s.yank))
+        b.push_byte(10u8)
+        x = x + 1
+    }
+    std.bytes.Bytes.into_vec(b)
+}
+
+pub fn decode_state(s: str) -> Game {
+    let g = blank_game()
+    let lines = s.split("\n")
+    let total = lines.len()
+    // positional content reader: N:<n> followed by n raw lines
+    let li: u64 = 0
+    if total > 0 && lines[0].starts_with("N:") {
+        let n = pu(lines[0][2..].clone())
+        li = 1
+        let k: u64 = 0
+        g.content = []
+        while k < n && li < total {
+            g.content.push(lines[li].clone())
+            li = li + 1
+            k = k + 1
+        }
+    }
+    // remaining lines are prefix-tagged
+    let undo_lines: Vec<str> = []
+    let undo_cur = pos(0, 0)
+    let undo_yank = ""
+    let redo_lines: Vec<str> = []
+    let redo_cur = pos(0, 0)
+    let redo_yank = ""
+    let in_redo = false
+    let seen = false
+    let i: u64 = li
+    while i < total {
+        let line = lines[i]
+        i = i + 1
+        if line.starts_with("UN:") {
+            if seen && !in_redo {
+                g.undo.push(Snap { content: undo_lines, cursor: undo_cur, yank: undo_yank })
+            }
+            in_redo = false
+            seen = true
+            undo_lines = []
+            undo_cur = pos(0, 0)
+            undo_yank = ""
+            let k = pu(line[3..].clone())
+            let j: u64 = 0
+            while j < k && i < total {
+                undo_lines.push(lines[i].clone())
+                i = i + 1
+                j = j + 1
+            }
+        } else if line.starts_with("RN:") {
+            if seen && !in_redo {
+                g.undo.push(Snap { content: undo_lines.clone(), cursor: undo_cur, yank: undo_yank.clone() })
+            }
+            if seen && in_redo {
+                g.redo.push(Snap { content: redo_lines.clone(), cursor: redo_cur, yank: redo_yank.clone() })
+            }
+            in_redo = true
+            seen = true
+            redo_lines = []
+            redo_cur = pos(0, 0)
+            redo_yank = ""
+            let k = pu(line[3..].clone())
+            let j: u64 = 0
+            while j < k && i < total {
+                redo_lines.push(lines[i].clone())
+                i = i + 1
+                j = j + 1
+            }
+        } else if line.starts_with("CR:") { g.cursor = pair(line[3..].clone()) }
+        else if line.starts_with("DS:") { g.desired = pu(line[3..].clone()) }
+        else if line.starts_with("MD:") { g.mode = pu(line[3..].clone()) }
+        else if line.starts_with("LV:") { g.level = pu(line[3..].clone()) }
+        else if line.starts_with("HS:") { g.has_sel = line[3..] == "1" }
+        else if line.starts_with("SS:") { g.sel_start = pair(line[3..].clone()) }
+        else if line.starts_with("SE:") { g.sel_end = pair(line[3..].clone()) }
+        else if line.starts_with("EX:") { g.extras.push(triple(line[3..].clone())) }
+        else if line.starts_with("OP:") { g.operator = pu(line[3..].clone()) }
+        else if line.starts_with("RP:") { g.replace_pending = line[3..] == "1" }
+        else if line.starts_with("SP:") { g.session_pushed = line[3..] == "1" }
+        else if line.starts_with("CN:") { g.count = pu(line[3..].clone()) }
+        else if line.starts_with("LG:") { g.log = unesc(line[3..].clone()) }
+        else if line.starts_with("BF:") { g.buffer = unesc(line[3..].clone()) }
+        else if line.starts_with("YK:") { g.yank = unesc(line[3..].clone()) }
+        else if line.starts_with("SM:") { g.search_mode = line[3..] == "1" }
+        else if line.starts_with("SQ:") { g.search_select = line[3..] == "1" }
+        else if line.starts_with("QY:") { g.query = unesc(line[3..].clone()) }
+        else if line.starts_with("LQ:") { g.last_query = unesc(line[3..].clone()) }
+        else if line.starts_with("LD:") { g.last_dir = pi(line[3..].clone()) }
+        else if line.starts_with("MT:") { g.matches = [] }
+        else if line.starts_with("MM:") { g.matches.push(triple(line[3..].clone())) }
+        else if line.starts_with("MI:") { g.match_idx = pi(line[3..].clone()) }
+        else if line.starts_with("USL:") { g.used_select_line = line[4..] == "1" }
+        else if line.starts_with("WN:") { g.won = line[3..] == "1" }
+        else if line.starts_with("DK:") { g.dot_kind = pu(line[3..].clone()) }
+        else if line.starts_with("DR:") {
+            let q = quad(line[3..].clone())
+            g.dot_sr = q.0
+            g.dot_sc = q.1
+            g.dot_er = q.2
+            g.dot_ec = q.3
+        }
+        else if line.starts_with("DC:") { g.dot_ch = (pu(line[3..].clone())).to_u8() }
+        else if line.starts_with("DI:") { g.dot_ins = unesc(line[3..].clone()) }
+        else if line.starts_with("MK:") { g.mot_kind = pu(line[3..].clone()) }
+        else if line.starts_with("MC:") { g.mot_ch = (pu(line[3..].clone())).to_u8() }
+        else if line.starts_with("MS:") { g.match_sub = pu(line[3..].clone()) }
+        else if line.starts_with("UC:") { undo_cur = pair(line[3..].clone()) }
+        else if line.starts_with("UY:") { undo_yank = unesc(line[3..].clone()) }
+        else if line.starts_with("RC:") { redo_cur = pair(line[3..].clone()) }
+        else if line.starts_with("RY:") { redo_yank = unesc(line[3..].clone()) }
+        // unknown lines are ignored
+    }
+    if seen && !in_redo {
+        g.undo.push(Snap { content: undo_lines, cursor: undo_cur, yank: undo_yank })
+    }
+    if seen && in_redo {
+        g.redo.push(Snap { content: redo_lines, cursor: redo_cur, yank: redo_yank })
+    }
+    g
+}
+test "esc/unesc roundtrip" {
+    assert esc("plain") == "plain"
+    assert esc("a\\b") == "a\\\\b"
+    assert esc("a\nb") == "a\\nb"
+    assert unesc(esc("a\\b\nc\td")) == "a\\b\nc\td"
+    assert unesc("x\\\\y\\nz") == "x\\y\nz"
+}
+
+test "state roundtrip" {
+    let g = blank_game()
+    g.content = ["hello world", "back\\slash", ""]
+    g.cursor = pos(1, 2)
+    g.desired = 5
+    g.mode = 2
+    g.level = 3
+    g.has_sel = true
+    g.sel_start = pos(0, 1)
+    g.sel_end = pos(2, 0)
+    g.yank = "a\nb\\c"
+    g.query = "se\narch"
+    g.matches = [(0, 1, 4), (2, 0, 2)]
+    g.match_idx = 1
+    g.dot_kind = 3
+    g.dot_ins = "xyz"
+    g.undo.push(Snap { content: ["old"], cursor: pos(0, 0), yank: "u1" })
+    g.redo.push(Snap { content: ["new", "line"], cursor: pos(1, 0), yank: "" })
+    let bytes = encode_state(g)
+    let text = std.text.from_utf8(bytes) ?? ""
+    let g2 = decode_state(text)
+    assert g2.content == g.content
+    assert g2.cursor.row == 1 && g2.cursor.col == 2
+    assert g2.desired == 5
+    assert g2.mode == 2
+    assert g2.level == 3
+    assert g2.has_sel
+    assert g2.sel_start.row == 0 && g2.sel_start.col == 1
+    assert g2.sel_end.row == 2
+    assert g2.yank == "a\nb\\c"
+    assert g2.query == "se\narch"
+    assert g2.matches.len() == 2
+    assert g2.matches[0] == (0, 1, 4)
+    assert g2.match_idx == 1
+    assert g2.dot_kind == 3
+    assert g2.dot_ins == "xyz"
+    assert g2.undo.len() == 1
+    assert g2.undo[0].content == ["old"]
+    assert g2.redo.len() == 1
+    assert g2.redo[0].content == ["new", "line"]
+}
+
+test "undo cap 200" {
+    let g = blank_game()
+    let i: u64 = 0
+    while i < 205 {
+        push_undo(mut g)
+        i = i + 1
+    }
+    assert g.undo.len() == 200
+}
