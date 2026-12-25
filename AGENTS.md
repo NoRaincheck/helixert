@@ -37,7 +37,7 @@ the opposite of Vim's verb-noun order.
 | Search                   | `/` forward, `?` backward; `n`/`N` next/prev match |
 | Select all matches       | `s` + query (selects every match in the file)   |
 | Select entire file       | `%`                                             |
-| Match mode               | `m`: `mm` matching bracket, `miw`/`aiw` word text object |
+| Match mode               | `m`: `mm` matching bracket, `miw`/`maw` word text object |
 | Dot repeat               | `.` replays the last change                     |
 | Undo / redo              | `u` / `U`                                       |
 
@@ -52,6 +52,13 @@ Intentional — do not "fix" these back to Helix behavior without asking:
 - **Lone `d`/`y`/`c` is operator-pending** (waits for a motion); there is no
   delete-char-under-cursor fallback.
 - **Select mode mirrors normal mode**, including `f`/`t` extension and `g`-goto.
+- **Operator + `w` deletes only the word run**: `dw` on `abc def` leaves
+  ` def` (real Helix's `w` motion spans the trailing whitespace, so `dw`
+  would leave `def`).
+- **`e` lands ON the last char of the word run** (inherited JS quirk): `de`
+  on `hello world` deletes `hell`, not `hello`.
+- **Lone `G` is the last line** and `{N}G` goto line N (the old JS build only
+  had the buffered `gG` form; the AGENTS keymap contract wins).
 
 ## Repository layout
 
@@ -63,7 +70,16 @@ Intentional — do not "fix" these back to Helix behavior without asking:
 
 ## Build and test
 
-- Blood engine tests: `blood test` (add `export PATH="$HOME/.blood/bin:$PATH"` if needed)
-- Build WASM: `blood build core --target wasm32-unknown-unknown --emit cdylib -o helixert.wasm`
-- Build native app: `blood build desktop`
-- Serve web locally: `just serve` (once the justfile lands; interim: `node server.mjs --dir dist`)
+Everything goes through `just` (no npm):
+
+- `just check` — typecheck the whole workspace
+- `just test` — engine + TUI host tests (`blood test`)
+- `just wasm` — build `helixert.wasm` for the web host
+- `just desktop` — build the native TUI (`helixert-tui`)
+- `just web` — assemble `dist/` (GitHub Pages artifact)
+- `just serve` — serve `dist/` on http://localhost:8000
+- `just verify` — ad-hoc WASM FFI check (`node tools/verify_wasm.mjs`)
+- `just pty` — ad-hoc pty capture check of the TUI (`tools/pty_check.py`)
+- `node tools/smoke_web.mjs` — ad-hoc DOM-shim smoke test of the web host
+
+Add `export PATH="$HOME/.blood/bin:$PATH"` if `blood`/`just` are not on PATH.
