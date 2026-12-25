@@ -1,68 +1,69 @@
 # Helixert Development Notes
 
-## Helix Shortcuts vs Vim — Key Differences
+## Source of truth
 
-This game uses **Helix-style** keybindings, NOT standard Vim. Helix uses
-**noun-verb** order (select first, then operate), which is the opposite of Vim's
-**verb-noun** order.
+The official Helix documentation is vendored in `docs/helix/` (verbatim copies,
+do not edit): `keymap.md`, `textobjects.md`, `surround.md`. When in doubt about
+a keybinding or selection semantic, check those files — not Vim knowledge, not
+the old JS implementation.
 
-**WARNING: `dd` is NOT a valid Helix command. Never use or reference `dd` in
-code, tests, or level descriptions.**
+Helixert is a Helix-style game: **select first (noun), then operate (verb)** —
+the opposite of Vim's verb-noun order.
 
-**WARNING: `$` and `^` are NOT valid Helix commands. They are Vim motions. Never
-use them in code, tests, or level descriptions.** This engine follows Helix:
-end-of-line is `gl`, line start is `gh`, first non-blank is `gs`.
+## Never do this (Vim habits)
 
-### Command order
+- `dd` is not a Helix command. Delete a line: `x` (select line) → `d` (delete).
+- `$` and `^` are not motions in this engine. (In real Helix `$` is a shell
+  pipe filter, `^` is unbound.) End of line is `gl`, line start is `gh`,
+  first non-blank is `gs`.
+- `0` is not a "column 0" motion. Digits are count prefixes only (e.g. `5j`).
+- Delete word is `w` → `d`, not `dw`. Delete inside word is `miw` → `d`, not `diw`.
+- Never write these in code, tests, or level descriptions.
 
-| Mode               | Vim (verb-noun) | Helix (noun-verb)                         |
-| ------------------ | --------------- | ----------------------------------------- |
-| Delete line        | `dd`            | `x` (select line) → `d` (delete)          |
-| Delete word        | `dw`            | `w` (select word) → `d` (delete)          |
-| Delete inside word | `diw`           | `miw` (select inside word) → `d` (delete) |
-| Yank line          | `yy`            | `x` (select line) → `y` (yank)            |
+## Key bindings (as implemented by this engine)
 
-### Key commands
+| Action                   | Keys                                            |
+| ------------------------ | ----------------------------------------------- |
+| Select line              | `x` (extends downward if already selected)      |
+| Enter select mode        | `v` (motions extend the selection)              |
+| Delete / yank / change   | `d` / `y` / `c` (selection, or operator-pending + motion like `dw`) |
+| Insert before/after      | `i` / `a`; `I`/`A` line start/end; `o`/`O` open line |
+| Replace char             | `r{char}`                                       |
+| Paste                    | `p`                                             |
+| Motions                  | `h j k l`, `w b e`, `f F t T` (not line-confined) |
+| Line positions           | `gh` start, `gl` end, `gs` first non-blank      |
+| File positions           | `gg` start, `ge` end; `{N}G`/`{N}gg` goto line N; lone `G` last line |
+| Repeat last motion       | `Alt-.` (covers `f`, `t`, `m`)                  |
+| Search                   | `/` forward, `?` backward; `n`/`N` next/prev match |
+| Select all matches       | `s` + query (selects every match in the file)   |
+| Select entire file       | `%`                                             |
+| Match mode               | `m`: `mm` matching bracket, `miw`/`aiw` word text object |
+| Dot repeat               | `.` replays the last change                     |
+| Undo / redo              | `u` / `U`                                       |
 
-All worlds run through the single engine in `js/helixCommands.js`.
+## Deliberate deviations from Helix
 
-| Action                        | Helix                                       |
-| ----------------------------- | ------------------------------------------- |
-| Select line                   | `x`                                         |
-| Extend selection              | `x` extends an existing selection           |
-| Select character range        | `v` enters SELECT mode; move to extend      |
-| Delete selection              | `d` or `x` in SELECT mode                   |
-| Yank selection                | `y` in SELECT mode                          |
-| Change selection              | `c` (also operator-pending: `cw`, `dw`, …)  |
-| Paste                         | `p`                                         |
-| Replace character             | `r{char}`                                   |
-| End of line / line start      | `gl` / `gh`; first non-blank is `gs`        |
-| First / last line             | `gg` / `ge`; goto line N with `{N}G`        |
-| Find / till character         | `f`, `F`, `t`, `T`; repeat with `Alt-.`     |
-| Search                        | `/` forward, `?` backward; `n`/`N` to cycle |
-| Select all                    | `%`                                         |
-| Select search matches         | `s` then query                              |
-| Match bracket                 | `m`                                         |
-| Dot repeat                    | `.` replays the last change                 |
-| Undo / Redo                   | `u` / `U`                                   |
+Intentional — do not "fix" these back to Helix behavior without asking:
 
-### Blood engine
+- **Search is literal**, case-sensitive substring matching, not regex
+  (official Helix uses regex; all 45 levels use plain literals).
+- **`.` replays the last change** (official Helix repeats the last insert only).
+- **Insert-mode undo is per session**: one undo unit committed on `Esc`.
+- **Lone `d`/`y`/`c` is operator-pending** (waits for a motion); there is no
+  delete-char-under-cursor fallback.
+- **Select mode mirrors normal mode**, including `f`/`t` extension and `g`-goto.
 
-The project is a Blood workspace:
-- `core/` (`helixert` namespace) — shared engine primitives compiled to WASM and used by web/native.
-- `desktop/` — native macOS Blood UI app using the shared engine.
-- `js/` — minimal browser host that loads `helixert.wasm`.
+## Repository layout
 
-The Helix spec/semantics are the source of truth for behavior (not the previous JS implementation).
+- `core/` — Blood engine (text buffer, modes, operators, levels), compiled to
+  WASM; shared by web and native.
+- `desktop/` — native macOS TUI app built on `pkg/tui` + `pkg/terminal`.
+- `js/` — minimal browser host that loads `helixert.wasm` (no npm deps).
+- `docs/helix/` — vendored official Helix docs (read-only reference).
 
-- Run Blood tests: `blood test`
-- Build web (WASM + static dist): `npm run build`
-- Build native macOS app: `npm run build:desktop`
+## Build and test
 
-### Testing
-
-Run Blood engine tests with: `blood test`
-
-Run JS unit tests with: `npm run test:unit`
-
-Run end-to-end tests with: `npx playwright test`
+- Blood engine tests: `blood test` (add `export PATH="$HOME/.blood/bin:$PATH"` if needed)
+- Build WASM: `blood build core --target wasm32-unknown-unknown --emit cdylib -o helixert.wasm`
+- Build native app: `blood build desktop`
+- Serve web locally: `just serve` (once the justfile lands; interim: `node server.mjs --dir dist`)
