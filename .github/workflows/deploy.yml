@@ -22,9 +22,6 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
       - name: Install Blood
         run: |
           curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
@@ -32,7 +29,16 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - name: Install wasm toolchain deps
         run: sudo apt-get update && sudo apt-get install -y lld clang
-      - run: npm run build
+      - name: Build WASM engine
+        run: blood build core --target wasm32-unknown-unknown --emit cdylib -o helixert.wasm
+      - name: Assemble dist
+        run: |
+          rm -rf dist
+          mkdir -p dist/js dist/css
+          cp index.html dist/
+          cp helixert.wasm dist/
+          cp css/main.css dist/css/
+          cp js/host.js dist/js/
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:
