@@ -58,6 +58,7 @@ pub struct Game {
     pub dot_ec: u64
     pub dot_ch: u8
     pub dot_ins: str
+    pub pending_insert: str // text typed during an insert session after a change
     pub mot_kind: u64 // 0 none, 1 f, 2 F, 3 t, 4 T
     pub mot_ch: u8
     pub match_sub: u64 // 0 none, 1 mi pending, 2 ma pending
@@ -187,6 +188,7 @@ pub fn blank_game() -> Game {
         dot_ec: 0,
         dot_ch: 0u8,
         dot_ins: "",
+        pending_insert: "",
         mot_kind: 0,
         mot_ch: 0u8,
         match_sub: 0,
@@ -444,6 +446,9 @@ pub fn encode_state(g: Game) -> Vec<u8> {
     b.push_str("DI:")
     b.push_str(esc(g.dot_ins))
     b.push_byte(10u8)
+    b.push_str("PI:")
+    b.push_str(esc(g.pending_insert))
+    b.push_byte(10u8)
     b.push_str("MK:")
     b.push_u64(g.mot_kind)
     b.push_byte(10u8)
@@ -602,6 +607,7 @@ pub fn decode_state(s: str) -> Game {
         }
         else if line.starts_with("DC:") { g.dot_ch = (pu(line[3..].clone())).to_u8() }
         else if line.starts_with("DI:") { g.dot_ins = unesc(line[3..].clone()) }
+        else if line.starts_with("PI:") { g.pending_insert = unesc(line[3..].clone()) }
         else if line.starts_with("MK:") { g.mot_kind = pu(line[3..].clone()) }
         else if line.starts_with("MC:") { g.mot_ch = (pu(line[3..].clone())).to_u8() }
         else if line.starts_with("MS:") { g.match_sub = pu(line[3..].clone()) }
