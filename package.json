@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "node server.mjs",
     "build": "node build.mjs",
-    "build:desktop": "blood build desktop -o dist/Helixert",
+    "build:desktop": "blood build desktop -o dist/Helixert && cp -f FiraCode-Regular.ttf dist/FiraCode-Regular.ttf",
     "preview": "node server.mjs --dir dist",
     "test": "npx playwright test",
     "test:blood": "blood test",

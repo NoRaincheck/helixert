@@ -6,4 +6,6 @@ Package {
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
         Dep { name: "core" }
     ]
+    // std.os.Libc only (font path resolution); ui/ui.app carry their own FFI.
+    ffi: .Some { value: Ffi { symbols: [] } }
 }

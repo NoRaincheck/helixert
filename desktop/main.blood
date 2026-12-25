@@ -22,6 +22,7 @@ pub struct State {
     done: bool,
     name: str,
     instructions: str,
+    editor_face: u8,
 }
 
 fn line_at(s: State, row: u64) -> str {
@@ -266,12 +267,112 @@ fn do_gl(mut s: State) { s.cur_col = last_col(s, s.cur_row)
 fn do_gg(mut s: State) { s.cur_row = 0; s.cur_col = 0
     after_move(mut s) }
 
-fn draw_line(st: State, row: u64, mut v: ui.View<Msg>) {
-    let text = line_at(st, row)
-    let prefix = if row == st.cur_row { "> " } else { "  " }
-    let line_no = if row == 0 { "1 " } else { if row == 1 { "2 " } else { if row == 2 { "3 " } else { if row == 3 { "4 " } else { if row == 4 { "5 " } else { "6 " } } } } }
-    let shown = "${prefix}${line_no}${text}"
-    v.label(shown)
+// Editor geometry (points). The editor paints a fixed-width cell grid:
+// every character sits in its own cell so columns stay aligned even when
+// the font's space advance differs from its glyph advance.
+priv const EDITOR_PT: f32 = 15.0
+priv const EDITOR_LINE_H: f32 = 24.0
+priv const EDITOR_PAD: f32 = 12.0
+
+fn editor_font(face: u8) -> ui.Font {
+    ui.Font { scale: 1.0, face: face, size_pt: EDITOR_PT, align: ui.TextAlign.Left, explicit_face: false }
+}
+
+fn ed_bg() -> ui.Color { ui.Color.srgb(22u8, 22u8, 30u8, 1.0) }
+fn ed_ink() -> ui.Color { ui.Color.srgb(192u8, 202u8, 245u8, 1.0) }
+fn ed_gutter_ink() -> ui.Color { ui.Color.srgb(86u8, 95u8, 137u8, 1.0) }
+fn ed_line_hi() -> ui.Color { ui.Color.srgb(192u8, 202u8, 245u8, 0.07) }
+fn ed_cursor_bg() -> ui.Color { ui.Color.srgb(122u8, 162u8, 247u8, 1.0) }
+fn ed_cursor_ink() -> ui.Color { ui.Color.srgb(22u8, 22u8, 30u8, 1.0) }
+fn ed_border() -> ui.Color { ui.Color.srgb(41u8, 46u8, 66u8, 1.0) }
+
+fn is_utf8_cont(b: u8) -> bool { b >= 128u8 && b < 192u8 }
+
+/// Path of `FiraCode-Regular.ttf` next to the executable, when present. The
+/// build script copies the font beside `dist/Helixert`; without it the
+/// editor falls back to the system monospaced face.
+fn editor_font_path() -> Option<str> needs { std.os.Libc } {
+    try {
+        let exe = std.os.self_path()?
+        let dir = std.path.parent(exe)?
+        let cand = std.path.join(dir, "FiraCode-Regular.ttf")
+        if std.os.exists(cand)? { .Some(cand) } else { .None }
+    } catch {
+        _ => .None
+    }
+}
+
+fn draw_editor(st: State, mut v: ui.View<Msg>) {
+    let efont = editor_font(st.editor_face)
+    let cw = v.measure_text("0123456789", efont) / 10.0
+    if cw <= 0.0 { return () }
+    let gutter_w = cw * 2.4
+    let text_x = EDITOR_PAD + gutter_w + cw
+    let rows = st.line_count
+    let ed_h = EDITOR_PAD * 2.0 + rows.to_f32() * EDITOR_LINE_H
+    let estyle = v.style(ui.Style { bg: .Some(ed_bg()), border: .Some(ed_border()), border_w: 1.0, radius: 8.0 })
+    v.col("editor", ui.Box { w: .Fill, h: .Fixed(ed_h), style: estyle }) { mut v =>
+        // Current-line highlight, spanning the full editor width.
+        let hi_y = EDITOR_PAD + st.cur_row.to_f32() * EDITOR_LINE_H
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(0.0, hi_y, 100000.0, EDITOR_LINE_H),
+            fill: ed_line_hi(),
+            pin_x: .Center,
+        })
+        // Gutter separator.
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(text_x - cw * 0.75, EDITOR_PAD, 1.0, ed_h - EDITOR_PAD * 2.0),
+            fill: ed_border(),
+        })
+        loop (row: u64 = 0) {
+            if row >= rows { break () }
+            let y = EDITOR_PAD + row.to_f32() * EDITOR_LINE_H
+            // Line number, right-aligned inside the gutter.
+            let num = "${row + 1}"
+            let digits = num.len()
+            let nx = EDITOR_PAD + gutter_w - cw * digits.to_f32()
+            let _ = v.paint_text(num, ui.PaintText {
+                at: ui.Rect.new(nx, y, cw * digits.to_f32(), EDITOR_LINE_H),
+                color: ed_gutter_ink(),
+                font: efont,
+            })
+            // Characters, one fixed-width cell each.
+            let text = line_at(st, row)
+            let bytes = std.bytes.of_str(text)
+            let n = bytes.len()
+            let is_cur = row == st.cur_row
+            loop (i: u64 = 0) {
+                if i >= n { break () }
+                let j: u64 = i + 1
+                while j < n && is_utf8_cont(bytes[j]) { j = j + 1 }
+                let ch = std.text.from_utf8_lossy(bytes[i..j])
+                let cx = text_x + i.to_f32() * cw
+                let under = is_cur && st.cur_col == i
+                if under {
+                    let _ = v.paint_rect(ui.PaintRect {
+                        at: ui.Rect.new(cx, y, cw, EDITOR_LINE_H),
+                        fill: ed_cursor_bg(),
+                    })
+                }
+                let ink = if under { ed_cursor_ink() } else { ed_ink() }
+                let _ = v.paint_text(ch, ui.PaintText {
+                    at: ui.Rect.new(cx, y, cw, EDITOR_LINE_H),
+                    color: ink,
+                    font: efont,
+                })
+                continue(j)
+            }
+            // Block cursor one cell past the end on an empty or over-end column.
+            if is_cur && st.cur_col >= n {
+                let cx = text_x + st.cur_col.to_f32() * cw
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(cx, y, cw, EDITOR_LINE_H),
+                    fill: ed_cursor_bg(),
+                })
+            }
+            continue(row + 1)
+        }
+    }
 }
 
 fn draw(st: State, mut v: ui.View<Msg>) {
@@ -291,14 +392,7 @@ fn draw(st: State, mut v: ui.View<Msg>) {
         v.label(info)
         v.label(instr)
 
-        v.col("editor", ui.Box { gap: 4.0, pad: ui.Insets.all(8.0) }) { mut v =>
-            if st.line_count > 0 { draw_line(st, 0, mut v) }
-            if st.line_count > 1 { draw_line(st, 1, mut v) }
-            if st.line_count > 2 { draw_line(st, 2, mut v) }
-            if st.line_count > 3 { draw_line(st, 3, mut v) }
-            if st.line_count > 4 { draw_line(st, 4, mut v) }
-            if st.line_count > 5 { draw_line(st, 5, mut v) }
-        }
+        draw_editor(st, mut v)
 
         let status = "-- NORMAL --  row:${st.cur_row + 1} col:${st.cur_col + 1}  goal:${st.goal_row + 1}:${st.goal_col + 1}"
         v.label(status)
@@ -356,6 +450,69 @@ fn on(mut st: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
     }
 }
 
+/// Single-window loop (same shape as `ui.app.run`) that registers the
+/// bundled `FiraCode-Regular.ttf` on `ui.FACE_USER` before the window opens.
+fn run_with_font(move st: State, move font_path: Option<str>) -> u8 needs { ui.WindowHost } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    let s: State = match move font_path {
+        .Some(p) => {
+            r.font(ui.FACE_USER, p, 0u8)
+            State { editor_face: ui.FACE_USER, ..st }
+        }
+        .None => st
+    }
+    let opened = false
+    let clean = true
+    defer { if !clean { r.abort_turn() } }
+
+    while !r.should_exit() {
+        clean = false
+        r.sh.clear()
+        r.sh.window(ui.app.MAIN, "Helixert", 900.0, 640.0)
+        r.reconcile_windows()
+        if !opened {
+            if !r.is_open(ui.app.MAIN) { clean = true; return 2u8 }
+            opened = true
+        }
+        let pump = r.begin_pre_shell()
+        loop {
+            match move pump {
+                .Done => {
+                    if r.is_post_route() { break }
+                    if r.check_quit_after_step() { clean = true; return 0u8 }
+                    let qp = r.maybe_queue_quit()
+                    if !(qp is .Done) {
+                        pump = move qp
+                        continue
+                    }
+                    r.reconcile_wakes()
+                    r.begin_post_route()
+                    pump = r.poll_and_begin_route()
+                }
+                .Draw { slot } => {
+                    let leased = r.take_slot(slot)
+                    if move leased is .Some(lw) {
+                        defer r.restore_slot(slot, move lw)
+                        draw(s, mut lw.session.scene.draft)
+                    }
+                    pump = r.after_draw()
+                }
+                .On { slot, msg } => {
+                    let sink = r.begin_on_any(slot)
+                    on(mut s, move msg, mut sink)
+                    pump = r.end_on_any(slot, move sink)
+                }
+                .ShellChange { .. } => {
+                    pump = .Done
+                }
+            }
+        }
+        clean = true
+    }
+    0u8
+}
+
 pub fn main() -> u8 {
     let st: State = State {
         line0: "", line1: "", line2: "", line3: "", line4: "", line5: "",
@@ -366,9 +523,10 @@ pub fn main() -> u8 {
         goal_row: 0, goal_col: 0, goal_word: false,
         show_modal: false, done: false,
         name: "", instructions: "",
+        editor_face: ui.FACE_MONO,
     }
     load(mut st, 0)
-    provide { ui.WindowHost } {
-        ui.app.run("Helixert", 900.0, 640.0, st, draw, on)
+    provide { ui.WindowHost, std.os.Libc } {
+        run_with_font(st, editor_font_path())
     }
 }
