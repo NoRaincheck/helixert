@@ -1,0 +1,445 @@
+namespace helixert.core
+
+// Helixert — level & world data (ported from js/levels.js + js/levels.solutions.js).
+//
+// Instructions use backtick chips (`key`) which hosts render as kbd hints.
+// Setup closures became start_row/start_col. JS `validation: usedSelectLine`
+// became `require_select_line` (a conjunction on the win condition — the JS
+// if-else chain let targetContent short-circuit the validation, which made
+// levels 10/14 winnable at load; the conjunction fixes that).
+
+pub struct World {
+    pub num: u64
+    pub name: str
+    pub description: str
+    pub icon: str
+    pub color: str
+    pub commands: Vec<str>
+}
+
+pub struct Level {
+    pub world: u64
+    pub name: str
+    pub instructions: str
+    pub content: Vec<str>
+    pub has_target: bool = false
+    pub tgt_row: u64 = 0
+    pub tgt_col: u64 = 0
+    pub tgt_word: bool = false
+    pub has_target_text: bool = false
+    pub tt_line: u64 = 0
+    pub tt_text: str = ""
+    pub has_target_content: bool = false
+    pub tc: Vec<str> = []
+    pub require_select_line: bool = false
+    pub start_row: u64 = 0
+    pub start_col: u64 = 0
+    pub par: u64 = 10
+    pub wizard: u64 = 10
+}
+
+pub fn level_count() -> u64 { 45 }
+
+pub fn world_count() -> u64 { 9 }
+
+pub fn world(i: u64) -> World {
+    match i {
+        0 => World { num: 0, name: "First Steps", description: "Basic Movement", icon: "👣", color: "#4d96ff", commands: ["h", "j", "k", "l", "g"] },
+        1 => World { num: 1, name: "Navigation", description: "Advanced Movement", icon: "🧭", color: "#4d96ff", commands: ["w", "b", "e", "g", "G"] },
+        2 => World { num: 2, name: "The Stock Room", description: "Select & Delete (Noun-Verb)", icon: "📦", color: "#4d96ff", commands: ["x", "d", "u"] },
+        3 => World { num: 3, name: "The Flavour Shelf", description: "Replace & Swap", icon: "🔄", color: "#4d96ff", commands: ["r", "x", "p"] },
+        4 => World { num: 4, name: "The Express Lane", description: "Find & Till", icon: "🎯", color: "#4d96ff", commands: ["f", "F", "t", "T", "Alt-."] },
+        5 => World { num: 5, name: "The Order Book", description: "Insert Mode", icon: "✏️", color: "#4d96ff", commands: ["i", "a", "A", "I", "o", "O"] },
+        6 => World { num: 6, name: "The Modes Tour", description: "Select Mode", icon: "🎨", color: "#4d96ff", commands: ["v", "d", "y", "c", "p"] },
+        7 => World { num: 7, name: "Spot Check", description: "Search", icon: "🔍", color: "#4d96ff", commands: ["/", "?", "n", "N"] },
+        8 => World { num: 8, name: "The Back Office", description: "Advanced Techniques", icon: "⚡", color: "#4d96ff", commands: [".", "u", "U", "m"] },
+        _ => World { num: 0, name: "First Steps", description: "Basic Movement", icon: "👣", color: "#4d96ff", commands: [] },
+    }
+}
+
+pub fn level(i: u64) -> Level {
+    match i {
+        // World 0 — First Steps (basic movement)
+        0 => Level {
+            world: 0, name: "Learning to Drive",
+            instructions: "Use `h` `j` `k` `l` to move (counts like `9j` work too). Reach the `$` character.",
+            content: ["Move with h(left), j(down), k(up), l(right).", "Your cursor starts here.", "", "The goal is to navigate to the dollar sign below.", "Practice moving around the text.", "Find the $"],
+            has_target: true, tgt_row: 5, tgt_col: 9,
+            start_row: 1, start_col: 5, par: 10, wizard: 5,
+        },
+        1 => Level {
+            world: 0, name: "The Long Street",
+            instructions: "Use `gh` to jump to line start, `gl` to jump to line end. Navigate to the end of the first line.",
+            content: ["Jump to the start and end of this line.", "Practice makes perfect."],
+            has_target: true, tgt_row: 0, tgt_col: 38,
+            par: 4, wizard: 2,
+        },
+        2 => Level {
+            world: 0, name: "Hop the Blocks",
+            instructions: "Use `w` to hop by word — or a count with `l` for precision. Land on the target.",
+            content: ["S...T...T...T...T"],
+            has_target: true, tgt_row: 0, tgt_col: 16, tgt_word: true,
+            par: 5, wizard: 4,
+        },
+        3 => Level {
+            world: 0, name: "There and Back",
+            instructions: "Use `j` to move down and `gl` to jump to line end. Reach the last target.",
+            content: ["S...T...T...T", "#...T...T...T"],
+            has_target: true, tgt_row: 1, tgt_col: 12, tgt_word: true,
+            par: 6, wizard: 4,
+        },
+        4 => Level {
+            world: 0, name: "Rush Hour",
+            instructions: "Big file! Use counts like `3j` to cover ground fast.",
+            content: ["Line 1 - start here", "Line 2", "Line 3", "Line 4 - target!", "Line 5", "Line 6", "Line 7", "Line 8 - end"],
+            has_target: true, tgt_row: 3, tgt_col: 15,
+            par: 4, wizard: 4,
+        },
+        // World 1 — Navigation (advanced movement)
+        5 => Level {
+            world: 1, name: "The Scenic Route",
+            instructions: "Chain motions: `w` forward by word, `j` down. Reach the target word.",
+            content: ["The quick brown", "fox jumps over", "the lazy dog"],
+            has_target: true, tgt_row: 2, tgt_col: 9, tgt_word: true,
+            par: 6, wizard: 4,
+        },
+        6 => Level {
+            world: 1, name: "Express Elevator",
+            instructions: "Use `gg` to jump to the top, `ge` to jump to the bottom.",
+            content: ["Line 1 — top (gg here)", "Line 2", "Line 3", "Line 4", "Line 5 — bottom (ge here)"],
+            has_target: true, tgt_row: 4, tgt_col: 0, tgt_word: true,
+            start_row: 2, par: 4, wizard: 2,
+        },
+        7 => Level {
+            world: 1, name: "Precision Parking",
+            instructions: "Use `e` to jump to the end of a word. Land on the word \"of\".",
+            content: ["Find the destination of this journey"],
+            has_target: true, tgt_row: 0, tgt_col: 22, tgt_word: true,
+            par: 4, wizard: 4,
+        },
+        8 => Level {
+            world: 1, name: "Downtown Dash",
+            instructions: "Use counts with `j`, then `gl` to jump to line end. Reach the target.",
+            content: ["one two three four five", "six seven eight nine ten", "TARGET is on this line"],
+            has_target: true, tgt_row: 2, tgt_col: 21, tgt_word: true,
+            par: 5, wizard: 4,
+        },
+        9 => Level {
+            world: 1, name: "Kerb to Kerb",
+            instructions: "Use `w` to hop by word, `j` to move down. Navigate to the target.",
+            content: ["alpha beta gamma", "delta epsilon zeta", "eta theta iota"],
+            has_target: true, tgt_row: 2, tgt_col: 10, tgt_word: true,
+            par: 8, wizard: 5,
+        },
+        // World 2 — The Stock Room (select & delete)
+        10 => Level {
+            world: 2, name: "Select a Line",
+            instructions: "In Helix, `x` selects the entire line. Press x to select the middle line.",
+            content: ["Keep this line.", "Select this entire line.", "Keep this line too."],
+            has_target_content: true, tc: ["Keep this line.", "Select this entire line.", "Keep this line too."],
+            require_select_line: true,
+            start_row: 1, par: 1, wizard: 1,
+        },
+        11 => Level {
+            world: 2, name: "Restock Run",
+            instructions: "Helix noun-verb: `x` to select, then `d` to delete. Delete the expired line.",
+            content: ["Keep this.", "DELETE this line.", "Keep this too."],
+            has_target_content: true, tc: ["Keep this.", "Keep this too."],
+            start_row: 1, par: 2, wizard: 2,
+        },
+        12 => Level {
+            world: 2, name: "Clear the Expired",
+            instructions: "Delete multiple lines. Select with `x`, delete with `d`. Remove all \"expired\" items.",
+            content: ["milk — fresh", "bread — expired", "eggs — fresh", "cheese — expired", "butter — fresh"],
+            has_target_content: true, tc: ["milk — fresh", "eggs — fresh", "butter — fresh"],
+            start_row: 1, par: 6, wizard: 5,
+        },
+        13 => Level {
+            world: 2, name: "Fix the Chocolate",
+            instructions: "Select the run of `!` with `v`, extend with `l`, then press `d` to delete it.",
+            content: ["choc!!!!olate", "strawberry"],
+            has_target_content: true, tc: ["chocolate", "strawberry"],
+            start_col: 4, par: 6, wizard: 6,
+        },
+        14 => Level {
+            world: 2, name: "Undo Mistake",
+            instructions: "Delete a line with `x` + `d`, then undo with `u`. The line should end up restored.",
+            content: ["Top line.", "Do not delete me!", "Bottom line."],
+            has_target_content: true, tc: ["Top line.", "Do not delete me!", "Bottom line."],
+            require_select_line: true,
+            start_row: 1, par: 4, wizard: 3,
+        },
+        // World 3 — The Flavour Shelf (replace & swap)
+        15 => Level {
+            world: 3, name: "Wrong Scoop",
+            instructions: "Use `r` + a character to replace under the cursor.",
+            content: ["The qyick brown fox"],
+            has_target_content: true, tc: ["The quick brown fox"],
+            start_col: 5, par: 2, wizard: 2,
+        },
+        16 => Level {
+            world: 3, name: "Restamp the Row",
+            instructions: "Use `%` to select all, `c` to change, then retype the row.",
+            content: ["X-X-X-X-X"],
+            has_target_content: true, tc: ["O-O-O-O-O"],
+            par: 11, wizard: 11,
+        },
+        17 => Level {
+            world: 3, name: "Swap the Cones",
+            instructions: "Swap two characters: `v` to select, move to extend, `d` to delete (yanks), then `p` to paste.",
+            content: ["AB"],
+            has_target_content: true, tc: ["BA"],
+            par: 4, wizard: 4,
+        },
+        18 => Level {
+            world: 3, name: "Rebuild the Cabinet",
+            instructions: "Use `c` then `e` to change to the end of the word, then type a space.",
+            content: ["foo---bar"],
+            has_target_content: true, tc: ["foo bar"],
+            start_col: 3, par: 5, wizard: 4,
+        },
+        19 => Level {
+            world: 3, name: "Batch Restock",
+            instructions: "Use `c` to change a word, type the replacement, `Escape`, then `w` to skip ahead. Restock all three items.",
+            content: ["aaa bbb ccc"],
+            has_target_content: true, tc: ["xxx bbb yyy"],
+            par: 22, wizard: 13,
+        },
+        // World 4 — The Express Lane (find & till)
+        20 => Level {
+            world: 4, name: "Straight to the Door",
+            instructions: "Use `f` + a character to jump to it. Find the `@` symbol.",
+            content: ["email: user@example.com"],
+            has_target: true, tgt_row: 0, tgt_col: 11,
+            par: 2, wizard: 2,
+        },
+        21 => Level {
+            world: 4, name: "Fly and Flip",
+            instructions: "Use `F` + char to find backward. Navigate to the opening bracket.",
+            content: ["function(param) { return param; }"],
+            has_target: true, tgt_row: 0, tgt_col: 8,
+            start_col: 15, par: 2, wizard: 2,
+        },
+        22 => Level {
+            world: 4, name: "Bracket the Row",
+            instructions: "Use `t` to land just before a character (till). Find the position before the closing paren.",
+            content: ["(content here)"],
+            has_target: true, tgt_row: 0, tgt_col: 12,
+            par: 2, wizard: 2,
+        },
+        23 => Level {
+            world: 4, name: "Find the Flavour",
+            instructions: "Use `f` to jump to the letter before the typo, then type the missing letter. Fix the misspelling.",
+            content: ["I love chocate"],
+            has_target_content: true, tc: ["I love chocolate"],
+            par: 6, wizard: 6,
+        },
+        24 => Level {
+            world: 4, name: "The Grand Round",
+            instructions: "Combine `f` and repeat with `Alt-.` to navigate. Find and replace all typos.",
+            content: ["fix ths and ths and ths"],
+            has_target_content: true, tc: ["fix this and this and this"],
+            par: 15, wizard: 15,
+        },
+        // World 5 — The Order Book (insert mode)
+        25 => Level {
+            world: 5, name: "Fix the Label",
+            instructions: "Press `A` to append at line end. Type \" is awesome!\" then `Escape`.",
+            content: ["Helix has multiple modes.", "You have been in NORMAL mode.", "Learning Helix"],
+            has_target_text: true, tt_line: 2, tt_text: "Learning Helix is awesome!",
+            start_row: 2, start_col: 13, par: 14, wizard: 14,
+        },
+        26 => Level {
+            world: 5, name: "Append the Order",
+            instructions: "Use `a` to append after cursor, `A` to append at line end. Complete the sentence (hint it is 42).",
+            content: ["The answer is"],
+            has_target_text: true, tt_line: 0, tt_text: "The answer is 42",
+            start_col: 13, par: 5, wizard: 5,
+        },
+        27 => Level {
+            world: 5, name: "New Line on the Board",
+            instructions: "Use `o` to open a line below, `O` above. Insert \"new line\" between the two lines.",
+            content: ["First line.", "Second line."],
+            has_target_content: true, tc: ["First line.", "new line", "Second line."],
+            start_col: 5, par: 10, wizard: 10,
+        },
+        28 => Level {
+            world: 5, name: "Rewrite the Card",
+            instructions: "Use `I` to insert at line start. Add \"TODO: \" at the beginning of the line.",
+            content: ["Fix this bug"],
+            has_target_text: true, tt_line: 0, tt_text: "TODO: Fix this bug",
+            start_col: 5, par: 8, wizard: 8,
+        },
+        29 => Level {
+            world: 5, name: "Fix the Flavour",
+            instructions: "Select the extra letter with `v` + `l`, then `d` to delete it.",
+            content: ["I love banannas"],
+            has_target_text: true, tt_line: 0, tt_text: "I love bananas",
+            start_col: 10, par: 8, wizard: 5,
+        },
+        // World 6 — The Modes Tour (select mode)
+        30 => Level {
+            world: 6, name: "Highlight and Cut",
+            instructions: "Combine an operator with a motion: `d` then `w` deletes the word under the cursor. Remove \"TARGET\".",
+            content: ["Keep this word TARGET and this."],
+            has_target_content: true, tc: ["Keep this word  and this."],
+            start_col: 15, par: 5, wizard: 3,
+        },
+        31 => Level {
+            world: 6, name: "Copy the Highlight",
+            instructions: "Yank the word with `yw`, jump to line end with `gl`, paste with `p`. Duplicate \"hello\".",
+            content: ["hello world"],
+            has_target_content: true, tc: ["hello worldhello"],
+            par: 6, wizard: 5,
+        },
+        32 => Level {
+            world: 6, name: "Whole Trays",
+            instructions: "Select entire lines with `x`, delete with `d`. Remove the middle line.",
+            content: ["Keep this.", "Delete this line.", "Keep this too."],
+            has_target_content: true, tc: ["Keep this.", "Keep this too."],
+            start_row: 1, par: 2, wizard: 2,
+        },
+        33 => Level {
+            world: 6, name: "The Column Restamp",
+            instructions: "Use `d` then `f` + `]` to delete through the closing bracket.",
+            content: ["remove [this text] please"],
+            has_target_content: true, tc: ["remove  please"],
+            start_col: 7, par: 4, wizard: 3,
+        },
+        34 => Level {
+            world: 6, name: "Rewrite the Highlight",
+            instructions: "Use `cw` to change a word, then `.` to repeat the change at the next one.",
+            content: ["the old way is old"],
+            has_target_content: true, tc: ["the new way is new"],
+            start_col: 4, par: 10, wizard: 10,
+        },
+        // World 7 — Spot Check (search)
+        35 => Level {
+            world: 7, name: "Look It Up",
+            instructions: "Press `/` then type a pattern and `Enter` to search forward. Find \"target\".",
+            content: ["find the target here", "another line", "target appears again"],
+            has_target: true, tgt_row: 0, tgt_col: 9,
+            start_row: 2, par: 8, wizard: 8,
+        },
+        36 => Level {
+            world: 7, name: "Next, Please",
+            instructions: "Search with `/`, then `n` to jump to the next match. Find the second \"target\".",
+            content: ["no match here", "target first", "target second"],
+            has_target: true, tgt_row: 2, tgt_col: 0,
+            par: 9, wizard: 9,
+        },
+        37 => Level {
+            world: 7, name: "Back and Forth",
+            instructions: "Search backward with `?`, navigate with `N`. Go to the earlier \"alpha\".",
+            content: ["alpha here", "beta gamma", "alpha there"],
+            has_target: true, tgt_row: 0, tgt_col: 0,
+            start_row: 2, start_col: 5, par: 8, wizard: 8,
+        },
+        38 => Level {
+            world: 7, name: "Search and Destroy",
+            instructions: "Search for a word with `/`, press `Enter` to jump to it, then delete the line with `x` + `d`.",
+            content: ["keep this", "remove me", "keep this too"],
+            has_target_content: true, tc: ["keep this", "keep this too"],
+            par: 10, wizard: 10,
+        },
+        39 => Level {
+            world: 7, name: "Search Navigation",
+            instructions: "Search for \"foo\", then press `n` twice to reach the third occurrence.",
+            content: ["some foo here", "qux foo quux", "corge grault foo"],
+            has_target: true, tgt_row: 2, tgt_col: 13,
+            par: 8, wizard: 8,
+        },
+        // World 8 — The Back Office (advanced techniques)
+        40 => Level {
+            world: 8, name: "Dot Repeat",
+            instructions: "Use `c``w` to change a word, type the replacement, `Escape`, then `.` to repeat the change. Fix all the X marks.",
+            content: ["X-X-X-X-X"],
+            has_target_content: true, tc: ["O-O-O-O-O"],
+            par: 18, wizard: 16,
+        },
+        41 => Level {
+            world: 8, name: "Undo and Redo",
+            instructions: "Make a change, undo it with `u`, then redo with `U`. The text should end up changed.",
+            content: ["Original text here"],
+            has_target_content: true, tc: ["Changed text here"],
+            par: 12, wizard: 12,
+        },
+        42 => Level {
+            world: 8, name: "Match Bracket",
+            instructions: "Use `m` then `m` to jump to the matching bracket. Navigate between opening and closing parens.",
+            content: ["(nested (brackets) here)"],
+            has_target: true, tgt_row: 0, tgt_col: 23,
+            par: 2, wizard: 2,
+        },
+        43 => Level {
+            world: 8, name: "Counts Power",
+            instructions: "Use `G` to jump to the last line, then a count with `l` (`11l`). Reach the target fast.",
+            content: ["one two three four five", "six seven eight nine ten", "TARGET is here"],
+            has_target: true, tgt_row: 2, tgt_col: 11,
+            par: 5, wizard: 5,
+        },
+        44 => Level {
+            world: 8, name: "Helix Master",
+            instructions: "Combine everything: movement, selection, delete, replace, search. Transform the text to match the target.",
+            content: ["fix the typos: helx is awsome", "and search for the target word"],
+            has_target_content: true, tc: ["fix the typos: helix is awesome", "and search for the target word"],
+            start_col: 16, par: 10, wizard: 10,
+        },
+        _ => Level { world: 0, name: "?", instructions: "", content: [""] },
+    }
+}
+
+// Reference solutions — the minimal key sequence that completes each level.
+// Used by the par test harness to prove every `par` is reachable.
+// Token conventions: single chars; "Escape"/"Enter"/"Backspace"/"Delete"/
+// "Tab"/"Arrow*"; "Alt-."; search mode routes every token to the query.
+pub fn solution(i: u64) -> Vec<str> {
+    match i {
+        0 => ["9", "j", "9", "l"],
+        1 => ["g", "l"],
+        2 => ["1", "6", "l"],
+        3 => ["j", "g", "l"],
+        4 => ["3", "j", "g", "l"],
+        5 => ["2", "j", "2", "w"],
+        6 => ["g", "e"],
+        7 => ["e", "e", "e", "e"],
+        8 => ["2", "j", "g", "l"],
+        9 => ["2", "j", "2", "w"],
+        10 => ["x"],
+        11 => ["x", "d"],
+        12 => ["x", "d", "j", "x", "d"],
+        13 => ["v", "l", "l", "l", "l", "d"],
+        14 => ["x", "d", "u"],
+        15 => ["r", "u"],
+        16 => ["%", "c", "O", "-", "O", "-", "O", "-", "O", "-", "O"],
+        17 => ["v", "l", "d", "p"],
+        18 => ["c", "e", " ", "Delete"],
+        19 => ["c", "w", "x", "x", "x", "Escape", "w", "w", "c", "w", "y", "y", "y"],
+        20 => ["f", "@"],
+        21 => ["F", "("],
+        22 => ["t", ")"],
+        23 => ["f", "a", "i", "o", "l", "Escape"],
+        24 => ["f", "h", "a", "i", "Escape", "Alt-.", "a", "i", "Escape", "Alt-.", "a", "i", "Escape"],
+        25 => ["A", " ", "i", "s", " ", "a", "w", "e", "s", "o", "m", "e", "!", "Escape"],
+        26 => ["A", " ", "4", "2", "Escape"],
+        27 => ["o", "n", "e", "w", " ", "l", "i", "n", "e", "Escape"],
+        28 => ["I", "T", "O", "D", "O", ":", " ", "Escape"],
+        29 => ["l", "v", "l", "d"],
+        30 => ["d", "w"],
+        31 => ["y", "w", "g", "l", "p"],
+        32 => ["x", "d"],
+        33 => ["d", "f", "]"],
+        34 => ["c", "w", "n", "e", "w", "Escape", "f", "o", ".", "Escape"],
+        35 => ["/", "t", "a", "r", "g", "e", "t", "Enter"],
+        36 => ["/", "t", "a", "r", "g", "e", "t", "Enter", "n"],
+        37 => ["?", "a", "l", "p", "h", "a", "Enter", "N"],
+        38 => ["/", "r", "e", "m", "o", "v", "e", "Enter", "x", "d"],
+        39 => ["/", "f", "o", "o", "Enter", "n", "n"],
+        40 => ["c", "w", "O", "Escape", "l", "l", ".", "l", "l", ".", "l", "l", ".", "l", "l", "."],
+        41 => ["c", "w", "C", "h", "a", "n", "g", "e", "d", "Escape", "u", "U"],
+        42 => ["m", "m"],
+        43 => ["G", "1", "1", "l"],
+        44 => ["l", "l", "i", "i", "Escape", "f", "a", "l", "a", "e"],
+        _ => [],
+    }
+}

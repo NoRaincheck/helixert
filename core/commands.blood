@@ -1,0 +1,1460 @@
+namespace helixert.core
+
+// Helixert — key dispatch: token -> Game transition.
+//
+// Faithful port of js/helixCommands.js plus the dispatch order from js/main.js:
+//   search mode -> replace-pending -> INSERT -> SELECT -> MATCH -> NORMAL
+//   (buffered g/f sequences -> count digits -> single key)
+//
+// Handlers take `mut g` (write-through view) and mutate in place.
+//
+// Deliberate deviations (see AGENTS.md):
+//   - `0` is a count digit only (never a column-0 motion).
+//   - `m` enters MATCH mode (`mm` bracket, `miw`/`maw` text objects).
+//   - `s` selects all matches: primary range + `extras`; d/y/c apply to all.
+//   - insert undo is per session (one undo unit, pushed lazily on first edit).
+//   - lone d/y/c is operator-pending (no delete-char-under-cursor fallback).
+//   - select mode mirrors normal mode (digits, g-goto, f/t extend).
+//   - f/F/t/T scan across lines; cursor columns are byte-based.
+
+// --- Token classification ---
+
+fn is_digit(t: str) -> bool {
+    t.len() == 1 && t.byte(0) >= 48u8 && t.byte(0) <= 57u8
+}
+
+fn digit_val(t: str) -> u64 {
+    (t.byte(0) - 48u8).to_u64()
+}
+
+fn is_modifier(t: str) -> bool {
+    t == "Shift" || t == "Control" || t == "Alt" || t == "Meta"
+}
+
+fn is_named(t: str) -> bool {
+    t == "Escape" || t == "Enter" || t == "Backspace" || t == "Delete"
+        || t == "Tab" || t == "ArrowLeft" || t == "ArrowRight"
+        || t == "ArrowUp" || t == "ArrowDown" || t == "Alt-." || t == "Ctrl+U"
+}
+
+fn count_of(g: Game) -> u64 {
+    if g.count == 0 { 1 } else { g.count }
+}
+
+// Normalized selection range (start <= end in document order).
+// Same-row backwards selections are swapped (deviation: the JS engine would
+// produce an overlapping-slice garbage range; Blood slices would trap).
+fn sel_range(g: Game) -> Option<(u64, u64, u64, u64)> {
+    if !g.has_sel { return .None }
+    let r1 = g.sel_start.row
+    let c1 = g.sel_start.col
+    let r2 = g.sel_end.row
+    let c2 = g.sel_end.col
+    if r1 == r2 {
+        if c1 > c2 { .Some((r1, c2, r2, c1)) } else { .Some((r1, c1, r2, c2)) }
+    } else if r1 < r2 {
+        .Some((r1, c1, r2, c2))
+    } else {
+        .Some((r2, c2, r1, c1))
+    }
+}
+
+// Char boundaries (cursor cols are byte offsets; these walk UTF-8 runs).
+fn next_char_boundary(line: str, from: u64) -> u64 {
+    let len = line.len()
+    if from + 1 >= len { return len }
+    loop (j: u64 = from + 1) {
+        let b = line.byte(j)
+        if b < 128u8 || b > 191u8 { break j }
+        if j + 1 >= len { break len }
+        continue(j + 1)
+    }
+}
+
+fn prev_char_boundary(line: str, at: u64) -> u64 {
+    if at == 0 { return 0 }
+    loop (j: u64 = at - 1) {
+        let b = line.byte(j)
+        if b < 128u8 || b > 191u8 { break j }
+        if j == 0 { break 0 }
+        continue(j - 1)
+    }
+}
+
+// --- Operators ---
+
+// Push one undo unit for an insert session (deviation: JS pushes per char).
+fn session_push(mut g: Game) {
+    if g.session_pushed {
+        return
+    }
+    push_undo(mut g)
+    g.session_pushed = true
+}
+
+// Apply operator op (1 d, 2 y, 3 c) to the current selection. Multi-range
+// (`s` extras) deletes in reverse document order; yank joins in document
+// order. Dot records the primary (first) range.
+fn exec_operator(mut g: Game, op: u64) {
+    let sel = sel_range(g)
+    match sel {
+        .None => {
+            // unreachable in practice: lone d/y/c without a selection go
+            // operator-pending instead (the JS delete-char fallback was dead)
+            g.log = ""
+        },
+        .Some((sr, sc, er, ec)) => {
+            push_undo(mut g)
+            if g.extras.len() > 0 {
+                exec_multi(mut g, op, sr, sc, er, ec)
+            } else if op == 1 {
+                let (c2, deleted) = delete_range(g.content, sr, sc, er, ec)
+                g.content = c2
+                g.yank = deleted
+                g.has_sel = false
+                g.extras = []
+                g.cursor = clamp_pos(g.content, g.cursor)
+                g.dot_kind = 1
+                g.dot_sr = sr
+                g.dot_sc = sc
+                g.dot_er = er
+                g.dot_ec = ec
+            } else if op == 3 {
+                let (c2, deleted) = delete_range(g.content, sr, sc, er, ec)
+                g.content = c2
+                g.yank = deleted
+                g.has_sel = false
+                g.extras = []
+                g.cursor = clamp_pos(g.content, g.cursor)
+                g.mode = 1
+                g.dot_kind = 3
+                g.dot_sr = sr
+                g.dot_sc = sc
+                g.dot_er = er
+                g.dot_ec = ec
+                g.dot_ins = ""
+                g.pending_insert = ""
+                g.session_pushed = true
+            } else {
+                g.yank = yank_range(g.content, sr, sc, er, ec)
+                g.has_sel = false
+                g.extras = []
+                g.cursor = clamp_pos(g.content, g.cursor)
+            }
+            g.count = 0
+            // d/y in SELECT return to NORMAL (c stays INSERT)
+            if op != 3 && g.mode == 2 { g.mode = 0 }
+            g.log = ""
+        },
+    }
+}
+
+fn exec_multi(mut g: Game, op: u64, sr: u64, sc: u64, er: u64, ec: u64) {
+    // ranges in document order: primary first, then extras
+    let ranges: Vec<(u64, u64, u64, u64)> = []
+    ranges.push((sr, sc, er, ec))
+    let i = 0
+    while i < g.extras.len() {
+        let m = g.extras[i].clone()
+        ranges.push((m.0, m.1, m.0, m.2))
+        i = i + 1
+    }
+    if op == 2 {
+        // yank: join range texts with "\n" in document order
+        let y = ""
+        let k = 0
+        while k < ranges.len() {
+            let r = ranges[k].clone()
+            if k > 0 { y.push("\n") }
+            y.push(yank_range(g.content, r.0, r.1, r.2, r.3))
+            k = k + 1
+        }
+        g.yank = y
+    } else {
+        // d/c: delete in reverse document order (keeps earlier coords valid)
+        let dels: Vec<str> = []
+        let k = ranges.len()
+        while k > 0 {
+            let r = ranges[k - 1].clone()
+            let (c2, deleted) = delete_range(g.content, r.0, r.1, r.2, r.3)
+            g.content = c2
+            dels.push(deleted)
+            k = k - 1
+        }
+        // yank = deleted texts joined "" in document order (dels is reversed)
+        let y = ""
+        let j = 0
+        while j < dels.len() {
+            y.push(dels[dels.len() - 1 - j].clone())
+            j = j + 1
+        }
+        g.yank = y
+        g.dot_kind = if op == 3 { 3 } else { 1 }
+        g.dot_sr = sr
+        g.dot_sc = sc
+        g.dot_er = er
+        g.dot_ec = ec
+        if op == 3 {
+            g.mode = 1
+            g.dot_ins = ""
+            g.pending_insert = ""
+            g.session_pushed = true
+        }
+    }
+    g.has_sel = false
+    g.extras = []
+    g.cursor = clamp_pos(g.content, g.cursor)
+}
+
+// --- Dot repeat ---
+
+fn dot_replay(mut g: Game) {
+    if g.dot_kind == 1 {
+        // delete: replay the saved absolute range
+        g.cursor = clamp_pos(g.content, pos(g.dot_sr, g.dot_sc))
+        g.has_sel = true
+        g.sel_start = pos(g.dot_sr, g.dot_sc)
+        g.sel_end = pos(g.dot_er, g.dot_ec)
+        exec_operator(mut g, 1)
+        return
+    }
+    if g.dot_kind == 2 {
+        // replace: replay at the CURRENT cursor, replacing the whole char
+        let c = g.cursor
+        let line = line_at(g.content, c.row)
+        if c.col < line.len() {
+            push_undo(mut g)
+            let b2 = next_char_boundary(line, c.col)
+            let ch_str = std.text.from_utf8_slice([g.dot_ch]) ?? ""
+            let nl = line[0..c.col].clone()
+            nl.push(ch_str)
+            nl.push(line[b2..line.len()].clone())
+            g.content = update_line(g.content, c.row, nl)
+        }
+        return
+    }
+    if g.dot_kind == 3 {
+        // change: replay at the CURRENT cursor via the word range there
+        // (js local getWordRangeAt: cmd variant; off a word char it moves to
+        // the next word, with an empty-range safety fallback)
+        let c = g.cursor
+        let r = word_range_cmd(g.content, c)
+        let (sc0, ec0) = match r {
+            .Some((s0, e0)) => (s0, e0),
+            .None => (c.col, c.col + 1),
+        }
+        g.has_sel = true
+        g.sel_start = pos(c.row, sc0)
+        g.sel_end = pos(c.row, ec0)
+        let saved_ins = g.dot_ins.clone()
+        exec_operator(mut g, 3)
+        if saved_ins.len() > 0 {
+            let ic = g.cursor
+            g.content = insert_text(g.content, ic.row, ic.col, saved_ins.clone())
+            let col = ic.col + saved_ins.len()
+            if col > 0 { col = col - 1 }
+            g.cursor = pos(ic.row, col)
+        }
+        g.dot_ins = saved_ins
+        g.mode = 0
+        g.session_pushed = false
+    }
+}
+
+// --- Alt-. repeat last find motion ---
+
+fn repeat_find(mut g: Game) {
+    if g.mot_kind != 0 {
+        let c = g.cursor
+        let ch = g.mot_ch
+        let r: Option<Pos> = match g.mot_kind {
+            1 => find_char_fwd(g.content, c, ch, true),
+            2 => find_char_bwd(g.content, c, ch, true),
+            3 => {
+                // cursor rests before the target char; search past it
+                let ll = line_len(g.content, c.row)
+                let start_col = if c.col + 1 > ll { ll } else { c.col + 1 }
+                let rr = find_char_fwd(g.content, pos(c.row, start_col), ch, true)
+                match rr {
+                    .Some(p) => {
+                        let col = if p.col > 0 { p.col - 1 } else { 0 }
+                        .Some(pos(p.row, col))
+                    },
+                    .None => .None,
+                }
+            },
+            4 => {
+                // cursor rests after the target char; search before it
+                if c.col == 0 {
+                    .None
+                } else {
+                    let rr = find_char_bwd(g.content, pos(c.row, c.col - 1), ch, true)
+                    match rr {
+                        .Some(p) => {
+                            let ll = line_len(g.content, p.row)
+                            let col = if p.col + 1 > ll { ll } else { p.col + 1 }
+                            .Some(pos(p.row, col))
+                        },
+                        .None => .None,
+                    }
+                }
+            },
+            _ => .None,
+        }
+        match r {
+            .Some(p) => {
+                if p.row != c.row || p.col != c.col {
+                    g.cursor = clamp_pos(g.content, p)
+                    g.desired = p.col
+                }
+            },
+            .None => (),
+        }
+    }
+    g.count = 0
+    g.log = ""
+}
+
+// --- NORMAL mode ---
+
+fn normal_press(mut g: Game, token: str) {
+    if g.buffer.len() > 0 {
+        normal_buffered(mut g, token)
+        return
+    }
+    if is_digit(token) {
+        // lone `0` with no count is a no-op (deviation: never col-0 motion)
+        if token == "0" && g.count == 0 {
+            return
+        }
+        g.count = g.count * 10 + digit_val(token)
+        g.log.push(token.clone())
+        return
+    }
+    normal_single(mut g, token)
+}
+
+fn normal_buffered(mut g: Game, token: str) {
+    // bare modifiers are part of producing a char; keep the buffer
+    if is_modifier(token) {
+        return
+    }
+    g.log.push(token.clone())
+    let buf = g.buffer.clone()
+    if buf == "g" {
+        g.buffer = ""
+        let last = g.content.len() - 1
+        if token == "g" {
+            // gg — first line
+            if g.operator != 0 {
+                let op = g.operator
+                g.operator = 0
+                g.has_sel = true
+                g.sel_start = pos(0, 0)
+                g.sel_end = pos(last, line_len(g.content, last))
+                g.count = 0
+                exec_operator(mut g, op)
+                return
+            }
+            g.cursor = pos(0, 0)
+            g.log = ""
+            return
+        }
+        if token == "e" {
+            // ge — last line
+            if g.operator != 0 {
+                let op = g.operator
+                g.operator = 0
+                g.has_sel = true
+                g.sel_start = pos(0, 0)
+                g.sel_end = pos(last, line_len(g.content, last))
+                g.count = 0
+                exec_operator(mut g, op)
+                return
+            }
+            g.cursor = pos(last, 0)
+            g.log = ""
+            return
+        }
+        if token == "h" {
+            // gh — line start
+            if g.operator != 0 {
+                let op = g.operator
+                g.operator = 0
+                g.has_sel = true
+                g.sel_start = g.cursor
+                g.sel_end = pos(g.cursor.row, 0)
+                g.count = 0
+                exec_operator(mut g, op)
+                return
+            }
+            g.cursor = pos(g.cursor.row, 0)
+            g.desired = 0
+            g.log = ""
+            return
+        }
+        if token == "s" {
+            // gs — first non-blank
+            let line = line_at(g.content, g.cursor.row)
+            let fbn = first_non_blank(line)
+            let target = if fbn >= line.len() { 0 } else { fbn }
+            if g.operator != 0 {
+                let op = g.operator
+                g.operator = 0
+                g.has_sel = true
+                g.sel_start = g.cursor
+                g.sel_end = pos(g.cursor.row, target)
+                g.count = 0
+                exec_operator(mut g, op)
+                return
+            }
+            g.cursor = pos(g.cursor.row, target)
+            g.desired = target
+            g.log = ""
+            return
+        }
+        if token == "l" {
+            // gl — line end
+            let row = g.cursor.row
+            let ll = line_len(g.content, row)
+            let target = if ll > 0 { ll - 1 } else { 0 }
+            if g.operator != 0 {
+                let op = g.operator
+                g.operator = 0
+                g.has_sel = true
+                g.sel_start = pos(row, 0)
+                g.sel_end = pos(row, target)
+                g.count = 0
+                exec_operator(mut g, op)
+                return
+            }
+            g.cursor = pos(row, target)
+            g.desired = target
+            g.log = ""
+            return
+        }
+        if token == "G" {
+            // G — goto line <count>, or last line
+            let target = if g.count > 0 {
+                let t = g.count - 1
+                if t > last { last } else { t }
+            } else {
+                last
+            }
+            g.count = 0
+            if g.operator != 0 {
+                let op = g.operator
+                g.operator = 0
+                g.has_sel = true
+                g.sel_start = g.cursor
+                g.sel_end = pos(target, 0)
+                exec_operator(mut g, op)
+                return
+            }
+            g.cursor = pos(target, 0)
+            g.desired = 0
+            g.log = ""
+            return
+        }
+        // unknown g command — discard
+        g.log = ""
+        return
+    }
+    if buf == "f" || buf == "F" || buf == "t" || buf == "T" {
+        if token.len() == 1 {
+            let ch = token.byte(0)
+            let kind = if buf == "f" { 1 } else if buf == "F" { 2 } else if buf == "t" { 3 } else { 4 }
+            let incl = kind == 1 || kind == 2
+            let result = if kind == 1 || kind == 3 {
+                find_char_fwd(g.content, g.cursor, ch, incl)
+            } else {
+                find_char_bwd(g.content, g.cursor, ch, incl)
+            }
+            g.mot_kind = kind
+            g.mot_ch = ch
+            g.buffer = ""
+            match result {
+                .Some(r) => {
+                    if g.operator != 0 {
+                        let op = g.operator
+                        g.operator = 0
+                        let sr = g.cursor.row
+                        let sc = g.cursor.col
+                        let ec = if kind == 1 || kind == 2 { r.col + 1 } else { r.col }
+                        g.has_sel = true
+                        g.sel_start = pos(sr, sc)
+                        g.sel_end = pos(r.row, ec)
+                        g.cursor = r
+                        g.count = 0
+                        exec_operator(mut g, op)
+                        return
+                    }
+                    let col = if kind == 3 {
+                        if r.col > 0 { r.col - 1 } else { 0 }
+                    } else if kind == 4 {
+                        let ll = line_len(g.content, r.row)
+                        if r.col + 1 > ll { ll } else { r.col + 1 }
+                    } else {
+                        r.col
+                    }
+                    g.cursor = clamp_pos(g.content, pos(r.row, col))
+                    g.desired = g.cursor.col
+                    g.log = ""
+                    return
+                },
+                .None => {
+                    g.log = ""
+                    return
+                },
+            }
+        }
+        // multi-byte / named token — discard buffer
+        g.buffer = ""
+        g.log = ""
+        return
+    }
+    // unknown buffer — discard
+    g.buffer = ""
+    g.log = ""
+}
+
+fn normal_single(mut g: Game, token: str) {
+    if token == "Escape" {
+        if g.operator != 0 {
+            g.operator = 0
+            g.log = ""
+            return
+        }
+        if g.has_sel { g.has_sel = false }
+        g.count = 0
+        return
+    }
+    if token == "h" || token == "j" || token == "k" {
+        let count = count_of(g)
+        let i = 0
+        while i < count {
+            if token == "h" {
+                g.cursor = move_rel(g.content, g.cursor, 0, -1)
+            } else {
+                let dr = if token == "j" { 1 } else { -1 }
+                g.cursor = move_rel(g.content, g.cursor, dr, 0)
+                let ll = line_len(g.content, g.cursor.row)
+                let maxc = if ll > 0 { ll - 1 } else { 0 }
+                let col = if g.desired < maxc { g.desired } else { maxc }
+                g.cursor = pos(g.cursor.row, col)
+            }
+            i = i + 1
+        }
+        if token == "h" { g.desired = g.cursor.col }
+        g.count = 0
+        g.log = ""
+        return
+    }
+    if token == "l" {
+        let count = count_of(g)
+        let i = 0
+        while i < count {
+            let ll = line_len(g.content, g.cursor.row)
+            if g.cursor.col + 1 < ll {
+                g.cursor = pos(g.cursor.row, g.cursor.col + 1)
+            } else if g.cursor.row + 1 < g.content.len() {
+                g.cursor = pos(g.cursor.row + 1, 0)
+            }
+            i = i + 1
+        }
+        g.desired = g.cursor.col
+        g.count = 0
+        g.log = ""
+        return
+    }
+    if token == "w" {
+        if g.operator != 0 {
+            let op = g.operator
+            g.operator = 0
+            let count = count_of(g)
+            let c0 = g.cursor
+            let c = g.cursor
+            let i = 0
+            while i < count {
+                let r = word_range_cmd(g.content, c)
+                match r {
+                    .Some((_, e0)) => { c = pos(c.row, e0) },
+                    .None => (),
+                }
+                i = i + 1
+            }
+            g.has_sel = true
+            g.sel_start = c0
+            g.sel_end = c
+            g.count = 0
+            exec_operator(mut g, op)
+            return
+        }
+        let count = count_of(g)
+        let i = 0
+        while i < count {
+            g.cursor = word_fwd_ml(g.content, g.cursor)
+            i = i + 1
+        }
+        g.desired = g.cursor.col
+        g.count = 0
+        g.log = ""
+        return
+    }
+    if token == "b" {
+        if g.operator != 0 {
+            let op = g.operator
+            g.operator = 0
+            let count = count_of(g)
+            let c0 = g.cursor
+            let c = g.cursor
+            let i = 0
+            while i < count {
+                c = word_bwd_ml(g.content, c)
+                i = i + 1
+            }
+            g.has_sel = true
+            g.sel_start = c0
+            g.sel_end = c
+            g.count = 0
+            exec_operator(mut g, op)
+            return
+        }
+        let count = count_of(g)
+        let i = 0
+        while i < count {
+            g.cursor = word_bwd_ml(g.content, g.cursor)
+            i = i + 1
+        }
+        g.desired = g.cursor.col
+        g.count = 0
+        g.log = ""
+        return
+    }
+    if token == "e" {
+        if g.operator != 0 {
+            let op = g.operator
+            g.operator = 0
+            let count = count_of(g)
+            let c0 = g.cursor
+            let c = g.cursor
+            let i = 0
+            while i < count {
+                c = word_end_ml(g.content, c)
+                i = i + 1
+            }
+            g.has_sel = true
+            g.sel_start = c0
+            g.sel_end = c
+            g.count = 0
+            exec_operator(mut g, op)
+            return
+        }
+        let count = count_of(g)
+        let i = 0
+        while i < count {
+            g.cursor = word_end_ml(g.content, g.cursor)
+            i = i + 1
+        }
+        g.desired = g.cursor.col
+        g.count = 0
+        g.log = ""
+        return
+    }
+    if token == "G" {
+        // G — goto line <count>, or the last line (AGENTS.md keymap:
+        // lone G = last line; JS only had the buffered gG form)
+        let last = g.content.len() - 1
+        let target = if g.count > 0 {
+            let t = g.count - 1
+            if t > last { last } else { t }
+        } else {
+            last
+        }
+        g.count = 0
+        if g.operator != 0 {
+            let op = g.operator
+            g.operator = 0
+            g.has_sel = true
+            g.sel_start = g.cursor
+            g.sel_end = pos(target, 0)
+            exec_operator(mut g, op)
+            return
+        }
+        g.cursor = pos(target, 0)
+        g.desired = 0
+        g.log = ""
+        return
+    }
+    if token == "g" {
+        g.buffer = "g"
+        g.log.push("g")
+        return
+    }
+    if token == "f" || token == "F" || token == "t" || token == "T" {
+        g.buffer = token.clone()
+        g.log.push(token.clone())
+        return
+    }
+    if token == "x" {
+        if g.operator != 0 {
+            let op = g.operator
+            g.operator = 0
+            let count = count_of(g)
+            let n = g.content.len()
+            let end_row = g.cursor.row + count - 1
+            let end_row = if end_row > n - 1 { n - 1 } else { end_row }
+            g.has_sel = true
+            g.sel_start = g.cursor
+            g.sel_end = pos(end_row, line_len(g.content, end_row))
+            g.count = 0
+            exec_operator(mut g, op)
+            return
+        }
+        let count = count_of(g)
+        let n = g.content.len()
+        if g.has_sel && count <= 1 {
+            // already selected — extend one line further down
+            let sel = sel_range(g)
+            match sel {
+                .Some((_, _, er, _)) => {
+                    let end_row = er + 1
+                    let end_row = if end_row > n - 1 { n - 1 } else { end_row }
+                    g.has_sel = true
+                    g.sel_end = pos(end_row, line_len(g.content, end_row))
+                    g.cursor = pos(end_row, 0)
+                },
+                .None => (),
+            }
+        } else {
+            let end_row = g.cursor.row + count - 1
+            let end_row = if end_row > n - 1 { n - 1 } else { end_row }
+            g.has_sel = true
+            g.sel_start = pos(g.cursor.row, 0)
+            g.sel_end = pos(end_row, line_len(g.content, end_row))
+            g.cursor = pos(g.cursor.row, 0)
+        }
+        g.used_select_line = true
+        g.count = 0
+        g.log = ""
+        return
+    }
+    if token == "v" {
+        g.has_sel = true
+        g.sel_start = g.cursor
+        g.sel_end = g.cursor
+        g.mode = 2
+        g.count = 0
+        g.log = ""
+        return
+    }
+    if token == "d" || token == "c" || token == "y" {
+        let sel = sel_range(g)
+        match sel {
+            .Some(_) => {
+                let op = if token == "d" { 1 } else if token == "y" { 2 } else { 3 }
+                exec_operator(mut g, op)
+                return
+            },
+            .None => {
+                g.operator = if token == "d" { 1 } else if token == "y" { 2 } else { 3 }
+                g.log.push(token.clone())
+                return
+            },
+        }
+    }
+    if token == "p" {
+        if g.yank.len() > 0 {
+            push_undo(mut g)
+            let (c2, cp) = paste_after(g.content, g.cursor, g.yank.clone())
+            g.content = c2
+            g.cursor = cp
+            g.log = ""
+        } else {
+            g.log = ""
+        }
+        return
+    }
+    if token == "r" {
+        g.replace_pending = true
+        g.log = ""
+        return
+    }
+    if token == "i" {
+        g.mode = 1
+        g.session_pushed = false
+        g.count = 0
+        g.log = ""
+        return
+    }
+    if token == "a" {
+        let ll = line_len(g.content, g.cursor.row)
+        if g.cursor.col < ll { g.cursor = pos(g.cursor.row, g.cursor.col + 1) }
+        g.mode = 1
+        g.session_pushed = false
+        g.count = 0
+        g.log = ""
+        return
+    }
+    if token == "I" {
+        let line = line_at(g.content, g.cursor.row)
+        let fbn = first_non_blank(line)
+        let target = if fbn >= line.len() { 0 } else { fbn }
+        g.cursor = pos(g.cursor.row, target)
+        g.mode = 1
+        g.session_pushed = false
+        g.count = 0
+        g.log = ""
+        return
+    }
+    if token == "A" {
+        g.cursor = pos(g.cursor.row, line_len(g.content, g.cursor.row))
+        g.mode = 1
+        g.session_pushed = false
+        g.count = 0
+        g.log = ""
+        return
+    }
+    if token == "o" {
+        push_undo(mut g)
+        g.session_pushed = true
+        g.content = insert_line(g.content, g.cursor.row + 1, "")
+        g.cursor = pos(g.cursor.row + 1, 0)
+        g.mode = 1
+        g.count = 0
+        g.log = ""
+        return
+    }
+    if token == "O" {
+        push_undo(mut g)
+        g.session_pushed = true
+        g.content = insert_line(g.content, g.cursor.row, "")
+        g.cursor = pos(g.cursor.row, 0)
+        g.mode = 1
+        g.count = 0
+        g.log = ""
+        return
+    }
+    if token == "u" {
+        do_undo(mut g)
+        return
+    }
+    if token == "U" || token == "Ctrl+U" {
+        do_redo(mut g)
+        return
+    }
+    if token == "Alt-." {
+        repeat_find(mut g)
+        return
+    }
+    if token == "." {
+        if g.dot_kind != 0 {
+            dot_replay(mut g)
+        }
+        g.count = 0
+        g.log = ""
+        return
+    }
+    if token == "/" || token == "?" {
+        g.search_mode = true
+        g.query = ""
+        g.last_dir = if token == "/" { 1 } else { -1 }
+        g.count = 0
+        return
+    }
+    if token == "n" || token == "N" {
+        let forward = if token == "n" { g.last_dir == 1 } else { g.last_dir == -1 }
+        let n = g.matches.len()
+        if n == 0 {
+            return
+        }
+        let iu = if g.match_idx < 0 { 0 } else { g.match_idx.to_u64() }
+        let idx = if forward { (iu + 1) % n } else { (iu + n - 1) % n }
+        g.match_idx = idx.to_i64()
+        let m = g.matches[idx].clone()
+        g.cursor = pos(m.0, m.1)
+        g.count = 0
+        g.log = ""
+        return
+    }
+    if token == "%" {
+        let last = g.content.len() - 1
+        g.has_sel = true
+        g.sel_start = pos(0, 0)
+        g.sel_end = pos(last, line_len(g.content, last))
+        g.count = 0
+        g.log = ""
+        return
+    }
+    if token == "m" {
+        // MATCH mode (deviation: JS jumps to the bracket directly)
+        g.mode = 3
+        g.match_sub = 0
+        g.count = 0
+        g.log = ""
+        return
+    }
+    if token == "s" {
+        g.search_mode = true
+        g.query = ""
+        g.search_select = true
+        g.count = 0
+        return
+    }
+    // unhandled — consume, clear count + log
+    g.count = 0
+    g.log = ""
+}
+
+// --- MATCH mode ---
+
+fn match_key(mut g: Game, token: str) {
+    if token == "Escape" {
+        g.mode = 0
+        g.match_sub = 0
+        g.log = ""
+        return
+    }
+    if g.match_sub == 0 {
+        if token == "m" {
+            // mm — matching bracket
+            let r = match_bracket(g.content, g.cursor)
+            match r {
+                .Some(p) => {
+                    g.cursor = clamp_pos(g.content, p)
+                    g.desired = p.col
+                },
+                .None => (),
+            }
+            g.mode = 0
+            g.match_sub = 0
+            g.count = 0
+            g.log = ""
+            return
+        }
+        if token == "i" || token == "a" {
+            g.match_sub = if token == "i" { 1 } else { 2 }
+            return
+        }
+        // other keys — back to NORMAL, consumed
+        g.mode = 0
+        g.match_sub = 0
+        g.log = ""
+        return
+    }
+    if token == "w" {
+        let r = word_range_strict(g.content, g.cursor)
+        match r {
+            .Some((s0, e0)) => {
+                let e1 = if g.match_sub == 2 {
+                    // maw — word plus trailing whitespace
+                    let line = line_at(g.content, g.cursor.row)
+                    let end = e0
+                    while end < line.len() && is_space_byte(line.byte(end)) {
+                        end = end + 1
+                    }
+                    end
+                } else {
+                    e0
+                }
+                g.has_sel = true
+                g.sel_start = pos(g.cursor.row, s0)
+                g.sel_end = pos(g.cursor.row, e1)
+                g.mode = 2
+            },
+            .None => { g.mode = 0 },
+        }
+        g.match_sub = 0
+        g.count = 0
+        g.log = ""
+        return
+    }
+    // other keys — back to NORMAL, consumed
+    g.mode = 0
+    g.match_sub = 0
+    g.log = ""
+}
+
+// --- INSERT mode ---
+
+fn insert_key(mut g: Game, token: str) {
+    if token == "Escape" {
+        // capture typed text for dot repeat (JS quirk: overwrites earlier text)
+        if g.dot_kind == 3 && g.pending_insert.len() > 0 {
+            g.dot_ins = g.pending_insert.clone()
+        }
+        g.pending_insert = ""
+        g.mode = 0
+        if g.cursor.col > 0 {
+            g.cursor = move_rel(g.content, g.cursor, 0, -1)
+        }
+        g.log = ""
+        return
+    }
+    if token == "Backspace" {
+        let c = g.cursor
+        if c.col > 0 {
+            session_push(mut g)
+            let line = line_at(g.content, c.row)
+            let prev = prev_char_boundary(line, c.col)
+            let nl = line[0..prev].clone()
+            nl.push(line[c.col..line.len()].clone())
+            g.content = update_line(g.content, c.row, nl)
+            g.cursor = pos(c.row, prev)
+        } else if c.row > 0 {
+            session_push(mut g)
+            let prev_len = line_len(g.content, c.row - 1)
+            let joined = line_at(g.content, c.row - 1)
+            let cur = line_at(g.content, c.row)
+            joined.push(cur)
+            g.content = update_line(g.content, c.row - 1, joined)
+            let (c2, _) = delete_line(g.content, c.row)
+            g.content = c2
+            g.cursor = pos(c.row - 1, prev_len)
+        }
+        g.log = ""
+        return
+    }
+    if token == "Delete" {
+        let c = g.cursor
+        let ll = line_len(g.content, c.row)
+        if c.col < ll {
+            session_push(mut g)
+            let line = line_at(g.content, c.row)
+            let b2 = next_char_boundary(line, c.col)
+            let nl = line[0..c.col].clone()
+            nl.push(line[b2..line.len()].clone())
+            g.content = update_line(g.content, c.row, nl)
+        } else if c.row + 1 < g.content.len() {
+            session_push(mut g)
+            let m = line_at(g.content, c.row)
+            m.push(line_at(g.content, c.row + 1))
+            g.content = update_line(g.content, c.row, m)
+            let (c2, _) = delete_line(g.content, c.row + 1)
+            g.content = c2
+        }
+        g.log = ""
+        return
+    }
+    if token == "Enter" {
+        // 50-line cap checked BEFORE the undo push
+        if g.content.len() >= 50 {
+            g.log = ""
+            return
+        }
+        session_push(mut g)
+        let c = g.cursor
+        let line = line_at(g.content, c.row)
+        let before = line[0..c.col].clone()
+        let after = line[c.col..line.len()].clone()
+        g.content = update_line(g.content, c.row, before)
+        g.content = insert_line(g.content, c.row + 1, after)
+        g.cursor = pos(c.row + 1, 0)
+        g.log = ""
+        return
+    }
+    if token == "Tab" {
+        session_push(mut g)
+        let c = g.cursor
+        g.content = insert_text(g.content, c.row, c.col, "    ")
+        g.cursor = pos(c.row, c.col + 4)
+        g.log = ""
+        return
+    }
+    if token == "ArrowLeft" {
+        let c = g.cursor
+        if c.col > 0 {
+            g.cursor = pos(c.row, c.col - 1)
+        } else if c.row > 0 {
+            g.cursor = pos(c.row - 1, line_len(g.content, c.row - 1))
+        }
+        g.log = ""
+        return
+    }
+    if token == "ArrowRight" {
+        let c = g.cursor
+        let ll = line_len(g.content, c.row)
+        if c.col < ll {
+            g.cursor = pos(c.row, c.col + 1)
+        } else if c.row + 1 < g.content.len() {
+            g.cursor = pos(c.row + 1, 0)
+        }
+        g.log = ""
+        return
+    }
+    if token == "ArrowUp" {
+        let c = g.cursor
+        if c.row > 0 {
+            let ll = line_len(g.content, c.row - 1)
+            let col = if c.col < ll { c.col } else { ll }
+            g.cursor = pos(c.row - 1, col)
+        }
+        g.log = ""
+        return
+    }
+    if token == "ArrowDown" {
+        let c = g.cursor
+        if c.row + 1 < g.content.len() {
+            let ll = line_len(g.content, c.row + 1)
+            let col = if c.col < ll { c.col } else { ll }
+            g.cursor = pos(c.row + 1, col)
+        }
+        g.log = ""
+        return
+    }
+    if is_named(token) || is_modifier(token) {
+        g.log = ""
+        return
+    }
+    // single char (multi-byte allowed)
+    session_push(mut g)
+    let c = g.cursor
+    g.content = insert_text(g.content, c.row, c.col, token.clone())
+    g.cursor = pos(c.row, c.col + token.len())
+    if g.dot_kind == 3 {
+        g.pending_insert.push(token.clone())
+    }
+    g.log = ""
+}
+
+// --- SELECT mode (mirrors normal mode: motions extend the selection) ---
+
+fn select_key(mut g: Game, token: str) {
+    if token == "Escape" {
+        g.mode = 0
+        g.has_sel = false
+        g.log = ""
+        return
+    }
+    if g.buffer.len() > 0 {
+        select_buffered(mut g, token)
+        return
+    }
+    if is_digit(token) {
+        if token == "0" && g.count == 0 { return }
+        g.count = g.count * 10 + digit_val(token)
+        g.log.push(token.clone())
+        return
+    }
+    if token == "h" || token == "j" || token == "k" || token == "l" {
+        let count = count_of(g)
+        let i = 0
+        while i < count {
+            if token == "h" {
+                g.cursor = move_rel(g.content, g.cursor, 0, -1)
+            } else if token == "l" {
+                g.cursor = move_rel(g.content, g.cursor, 0, 1)
+            } else {
+                let dr = if token == "j" { 1 } else { -1 }
+                g.cursor = move_rel(g.content, g.cursor, dr, 0)
+                let ll = line_len(g.content, g.cursor.row)
+                let maxc = if ll > 0 { ll - 1 } else { 0 }
+                let col = if g.desired < maxc { g.desired } else { maxc }
+                g.cursor = pos(g.cursor.row, col)
+            }
+            i = i + 1
+        }
+        if token != "j" && token != "k" {
+            g.desired = g.cursor.col
+        }
+        g.has_sel = true
+        g.sel_end = g.cursor
+        g.count = 0
+        g.log = ""
+        return
+    }
+    if token == "w" {
+        // single step (count ignored); keeps the original row (JS quirk)
+        let c = g.cursor
+        let r = word_range_cmd(g.content, c)
+        match r {
+            .Some((_, e0)) => { g.cursor = pos(c.row, e0) },
+            .None => { g.cursor = word_fwd_ml(g.content, c) },
+        }
+        g.has_sel = true
+        g.sel_end = g.cursor
+        g.count = 0
+        g.log = ""
+        return
+    }
+    if token == "b" {
+        g.cursor = word_bwd_ml(g.content, g.cursor)
+        g.has_sel = true
+        g.sel_end = g.cursor
+        g.count = 0
+        g.log = ""
+        return
+    }
+    if token == "e" {
+        g.cursor = word_end_ml(g.content, g.cursor)
+        g.has_sel = true
+        g.sel_end = g.cursor
+        g.count = 0
+        g.log = ""
+        return
+    }
+    if token == "G" {
+        // G — goto line <count>, or last line; extends the selection
+        let last = g.content.len() - 1
+        let target = if g.count > 0 {
+            let t = g.count - 1
+            if t > last { last } else { t }
+        } else {
+            last
+        }
+        g.count = 0
+        g.cursor = pos(target, 0)
+        g.desired = 0
+        g.has_sel = true
+        g.sel_end = g.cursor
+        g.log = ""
+        return
+    }
+    if token == "x" {
+        // full line: resets the start, cursor stays put (JS quirk kept)
+        let c = g.cursor
+        g.has_sel = true
+        g.sel_start = pos(c.row, 0)
+        g.sel_end = pos(c.row, line_len(g.content, c.row))
+        g.log = ""
+        return
+    }
+    if token == "d" || token == "c" || token == "y" {
+        let op = if token == "d" { 1 } else if token == "y" { 2 } else { 3 }
+        exec_operator(mut g, op)
+        return
+    }
+    // unhandled — consumed
+    g.log = ""
+}
+
+fn select_buffered(mut g: Game, token: str) {
+    if is_modifier(token) {
+        return
+    }
+    g.log.push(token.clone())
+    let buf = g.buffer.clone()
+    if buf == "g" {
+        g.buffer = ""
+        let last = g.content.len() - 1
+        if token == "g" {
+            g.cursor = pos(0, 0)
+        } else if token == "e" {
+            g.cursor = pos(last, 0)
+        } else if token == "h" {
+            g.cursor = pos(g.cursor.row, 0)
+            g.desired = 0
+        } else if token == "s" {
+            let line = line_at(g.content, g.cursor.row)
+            let fbn = first_non_blank(line)
+            let target = if fbn >= line.len() { 0 } else { fbn }
+            g.cursor = pos(g.cursor.row, target)
+            g.desired = target
+        } else if token == "l" {
+            let row = g.cursor.row
+            let ll = line_len(g.content, row)
+            let target = if ll > 0 { ll - 1 } else { 0 }
+            g.cursor = pos(row, target)
+            g.desired = target
+        } else if token == "G" {
+            let target = if g.count > 0 {
+                let t = g.count - 1
+                if t > last { last } else { t }
+            } else {
+                last
+            }
+            g.count = 0
+            g.cursor = pos(target, 0)
+            g.desired = 0
+        } else {
+            g.log = ""
+            return
+        }
+        g.has_sel = true
+        g.sel_end = g.cursor
+        g.log = ""
+        return
+    }
+    if buf == "f" || buf == "F" || buf == "t" || buf == "T" {
+        if token.len() == 1 {
+            let ch = token.byte(0)
+            let kind = if buf == "f" { 1 } else if buf == "F" { 2 } else if buf == "t" { 3 } else { 4 }
+            let incl = kind == 1 || kind == 2
+            let result = if kind == 1 || kind == 3 {
+                find_char_fwd(g.content, g.cursor, ch, incl)
+            } else {
+                find_char_bwd(g.content, g.cursor, ch, incl)
+            }
+            g.mot_kind = kind
+            g.mot_ch = ch
+            g.buffer = ""
+            match result {
+                .Some(r) => {
+                    let col = if kind == 3 {
+                        if r.col > 0 { r.col - 1 } else { 0 }
+                    } else if kind == 4 {
+                        let ll = line_len(g.content, r.row)
+                        if r.col + 1 > ll { ll } else { r.col + 1 }
+                    } else {
+                        r.col
+                    }
+                    g.cursor = clamp_pos(g.content, pos(r.row, col))
+                    g.desired = g.cursor.col
+                    g.has_sel = true
+                    g.sel_end = g.cursor
+                    g.log = ""
+                    return
+                },
+                .None => {
+                    g.log = ""
+                    return
+                },
+            }
+        }
+        g.buffer = ""
+        g.log = ""
+        return
+    }
+    g.buffer = ""
+    g.log = ""
+}
+
+// --- Replace pending (dispatched before mode handling) ---
+
+fn replace_key(mut g: Game, token: str) {
+    // single-byte tokens only; anything else is ignored and pending persists
+    if token.len() == 1 {
+        let c = g.cursor
+        let line = line_at(g.content, c.row)
+        if c.col < line.len() {
+            push_undo(mut g)
+            let b2 = next_char_boundary(line, c.col)
+            let nl = line[0..c.col].clone()
+            nl.push(token.clone())
+            nl.push(line[b2..line.len()].clone())
+            g.content = update_line(g.content, c.row, nl)
+            g.dot_kind = 2
+            g.dot_ch = token.byte(0)
+        }
+        g.replace_pending = false
+    }
+}
+
+// --- Search mode ---
+
+fn search_key(mut g: Game, token: str) {
+    if token == "Escape" {
+        g.search_mode = false
+        g.search_select = false
+        g.query = ""
+        return
+    }
+    if token == "Backspace" {
+        if g.query.len() > 0 {
+            let start = g.query.floor_char_boundary(g.query.len() - 1)
+            g.query = g.query[0..start].clone()
+        }
+        return
+    }
+    if token == "Enter" {
+        g.last_query = g.query.clone()
+        g.search_mode = false
+        g.match_idx = -1
+        g.matches = search_matches(g.content, g.query.clone())
+        if g.search_select {
+            g.search_select = false
+            if g.matches.len() > 0 {
+                let m0 = g.matches[0].clone()
+                g.has_sel = true
+                g.sel_start = pos(m0.0, m0.1)
+                g.sel_end = pos(m0.0, m0.2)
+                g.cursor = pos(m0.0, m0.1)
+                // extras = remaining matches (engine-level deviation)
+                let ex: Vec<(u64, u64, u64)> = []
+                let i = 1
+                while i < g.matches.len() {
+                    ex.push(g.matches[i].clone())
+                    i = i + 1
+                }
+                g.extras = ex
+            }
+            return
+        }
+        if g.matches.len() > 0 {
+            let n = g.matches.len()
+            let c = g.cursor
+            // first strictly-after (fwd) / last strictly-before (bwd), wrap
+            let f = n
+            if g.last_dir == 1 {
+                let i = 0
+                while i < n {
+                    let m = g.matches[i].clone()
+                    if f == n {
+                        if m.0 > c.row || (m.0 == c.row && m.1 > c.col) { f = i }
+                    }
+                    i = i + 1
+                }
+            } else {
+                let i = n
+                while i > 0 {
+                    let m = g.matches[i - 1].clone()
+                    if f == n {
+                        if m.0 < c.row || (m.0 == c.row && m.1 < c.col) { f = i - 1 }
+                    }
+                    i = i - 1
+                }
+            }
+            let best = if f == n {
+                if g.last_dir == 1 { 0 } else { n - 1 }
+            } else {
+                f
+            }
+            g.match_idx = best.to_i64()
+            let m = g.matches[best].clone()
+            g.cursor = pos(m.0, m.1)
+        }
+        return
+    }
+    if is_named(token) || is_modifier(token) {
+        return
+    }
+    g.query.push(token.clone())
+}
+
+// --- Entry point ---
+
+pub fn press(mut g: Game, token: str) {
+    let sm = g.search_mode
+    let rp = g.replace_pending
+    let md = g.mode
+    let has_ex = g.extras.len() > 0
+    if sm {
+        search_key(mut g, token)
+        return
+    }
+    if rp {
+        replace_key(mut g, token)
+        return
+    }
+    // multi-range extras are transient: only d/y/c consume them
+    if has_ex {
+        let consumes = (token == "d" || token == "y" || token == "c")
+            && (md == 0 || md == 2)
+        if !consumes {
+            g.extras = []
+        }
+    }
+    if md == 1 {
+        insert_key(mut g, token)
+        return
+    }
+    if md == 2 {
+        select_key(mut g, token)
+        return
+    }
+    if md == 3 {
+        match_key(mut g, token)
+        return
+    }
+    normal_press(mut g, token)
+}

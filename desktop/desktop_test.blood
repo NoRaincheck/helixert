@@ -1,0 +1,110 @@
+namespace helixert.desktop
+
+// Helixert — TUI host tests on the headless `tui.TestApp` driver: draw
+// captures, key routing into the engine, overlays and host shortcuts.
+
+fn key(code: u32, mods: u8) -> terminal.Event {
+    terminal.Event.Key { code, mods, kind: terminal.KEY_PRESS }
+}
+
+test "draw shows the world, level and mode" {
+    let s = initial_state()
+    let app = tui.TestApp.new<Msg>(80, 24)
+    app.draw { mut v => draw(mut s, mut v) }
+    assert app.contains("First Steps")
+    assert app.contains("Learning to Drive")
+    assert app.contains("NORMAL")
+    assert app.contains("Level 1/5")
+}
+
+test "x wins level 10 and shows the win overlay" {
+    let s = State {
+        game: helixert.core.new_game(10),
+        completed: fresh_completed(),
+        picker: false,
+        win_closed: false,
+    }
+    let app = tui.TestApp.new<Msg>(80, 24)
+    on_key(mut s, key(120u32, 0u8)) // x
+    assert s.completed[10]
+    app.draw { mut v => draw(mut s, mut v) }
+    assert app.contains("Level complete!")
+    assert app.contains("Next level")
+}
+
+test "enter on the win overlay advances to the next level" {
+    let s = State {
+        game: helixert.core.new_game(10),
+        completed: fresh_completed(),
+        picker: false,
+        win_closed: false,
+    }
+    on_key(mut s, key(120u32, 0u8)) // x -> win
+    on_key(mut s, key(terminal.KEY_ENTER, 0u8))
+    assert s.game.level == 11
+    let app = tui.TestApp.new<Msg>(80, 24)
+    app.draw { mut v => draw(mut s, mut v) }
+    assert app.contains("Restock Run")
+    assert app.contains("NORMAL")
+}
+
+test "escape on the win overlay keeps editing" {
+    let s = State {
+        game: helixert.core.new_game(10),
+        completed: fresh_completed(),
+        picker: false,
+        win_closed: false,
+    }
+    on_key(mut s, key(120u32, 0u8)) // x -> win
+    on_key(mut s, key(terminal.KEY_ESCAPE, 0u8))
+    assert s.win_closed
+    let app = tui.TestApp.new<Msg>(80, 24)
+    app.draw { mut v => draw(mut s, mut v) }
+    assert !app.contains("Level complete!")
+}
+
+test "ctrl+l opens the level picker, escape closes it" {
+    let s = initial_state()
+    let app = tui.TestApp.new<Msg>(80, 24)
+    on_key(mut s, key(108u32, terminal.MOD_CTRL))
+    assert s.picker
+    app.draw { mut v => draw(mut s, mut v) }
+    assert app.contains("Select a level")
+    on_key(mut s, key(terminal.KEY_ESCAPE, 0u8))
+    assert !s.picker
+    app.draw { mut v => draw(mut s, mut v) }
+    assert !app.contains("Select a level")
+}
+
+test "picking a level restarts there" {
+    let s = initial_state()
+    on_msg(mut s, .Pick(20))
+    assert s.game.level == 20
+    assert !s.picker
+}
+
+test "ctrl+r resets the level" {
+    let s = initial_state()
+    on_key(mut s, key(120u32, 0u8)) // x — select a line
+    on_key(mut s, key(100u32, 0u8)) // d — delete it
+    assert s.game.content.len() == 5
+    on_key(mut s, key(114u32, terminal.MOD_CTRL))
+    assert s.game.content.len() == 6
+}
+
+test "the search prompt shows the query in the status bar" {
+    let s = initial_state()
+    on_key(mut s, key(47u32, 0u8)) // /
+    on_key(mut s, key(116u32, 0u8)) // t
+    let app = tui.TestApp.new<Msg>(80, 24)
+    app.draw { mut v => draw(mut s, mut v) }
+    assert app.contains("/t")
+}
+
+test "key release events are ignored" {
+    let s = initial_state()
+    let ev = terminal.Event.Key { code: 120u32, mods: 0u8, kind: terminal.KEY_RELEASE }
+    on_key(mut s, ev)
+    assert !s.completed[0]
+    assert s.game.content.len() == 6
+}

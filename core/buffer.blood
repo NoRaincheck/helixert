@@ -1,0 +1,561 @@
+namespace helixert.core
+
+// Helixert — pure text-buffer operations (ported from js/textBuffer.js).
+//
+// All functions are pure: they take the content as a read borrow and return
+// new values. Positions are (row, col) byte offsets within a line; the buffer
+// always holds at least one line.
+
+@derive(Copy, Eq)
+pub struct Pos {
+    pub row: u64
+    pub col: u64
+}
+
+pub fn pos(row: u64, col: u64) -> Pos {
+    Pos { row: row, col: col }
+}
+
+// --- Content helpers ---
+
+pub fn line_at(c: Vec<str>, r: u64) -> str {
+    if r >= c.len() { return "" }
+    c[r].clone()
+}
+
+pub fn line_len(c: Vec<str>, r: u64) -> u64 {
+    if r >= c.len() { return 0 }
+    c[r].len()
+}
+
+pub fn clamp_pos(c: Vec<str>, p: Pos) -> Pos {
+    if c.len() == 0 { return Pos { row: 0, col: 0 } }
+    let row = p.row
+    if row >= c.len() { row = c.len() - 1 }
+    let len = c[row].len()
+    let col = p.col
+    if col > len { col = len }
+    Pos { row: row, col: col }
+}
+
+pub fn move_rel(c: Vec<str>, p: Pos, dr: i64, dc: i64) -> Pos {
+    let row = p.row
+    let col = p.col
+    if dr >= 0 {
+        row = p.row + dr.to_u64()
+    } else {
+        let n = (0 - dr).to_u64()
+        row = if p.row < n { 0 } else { p.row - n }
+    }
+    if dc >= 0 {
+        col = p.col + dc.to_u64()
+    } else {
+        let n = (0 - dc).to_u64()
+        col = if p.col < n { 0 } else { p.col - n }
+    }
+    clamp_pos(c, Pos { row: row, col: col })
+}
+
+// --- Linear offsets (chars concatenated, newlines skipped) ---
+
+fn total_len(c: Vec<str>) -> u64 {
+    let sum: u64 = 0
+    for l in c { sum = sum + l.len() }
+    sum
+}
+
+// to_lin(p) = sum of lengths of lines < p.row, plus p.col
+fn to_lin(c: Vec<str>, p: Pos) -> u64 {
+    let off: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= p.row { break off }
+        off = off + line_len(c, i)
+        continue(i + 1)
+    }
+    off + p.col
+}
+
+// from_lin(off) = the position of the char at linear offset `off`.
+// Every offset in [0, total) is a char position; empty lines contribute none.
+fn from_lin(c: Vec<str>, off: u64) -> Pos {
+    let last = c.len() - 1
+    let acc = loop (i: u64 = 0, acc2: u64 = 0) {
+        if i >= c.len() { break (last, acc2) }
+        let len = c[i].len()
+        if off < acc2 + len { break (i, acc2) }
+        continue(i + 1, acc2 + len)
+    }
+    Pos { row: acc.0, col: off - acc.1 }
+}
+
+// --- Small string scanners ---
+
+fn skip_ws(s: str, from: u64) -> u64 {
+    let len = s.len()
+    loop (i: u64 = from) {
+        if i >= len { break i }
+        if !is_space_byte(s.byte(i)) { break i }
+        continue(i + 1)
+    }
+}
+
+// Last index of the same-type run starting at `from` (JS word-end stop rule).
+fn run_last(s: str, from: u64, t: u64) -> u64 {
+    let len = s.len()
+    loop (i: u64 = from) {
+        if i >= len - 1 { break i }
+        if char_type(s.byte(i + 1)) != t { break i }
+        continue(i + 1)
+    }
+}
+
+// --- Word motions (line-based, with next-line carry; port of js/textBuffer.js) ---
+
+// findWordForward: skip the current same-type run, then whitespace; carry to
+// the next line when past the end.
+pub fn word_fwd_ml(c: Vec<str>, p: Pos) -> Pos {
+    let n = c.len()
+    if p.row >= n { return p }
+    let line = c[p.row].clone()
+    let len = line.len()
+    if p.col >= len {
+        if p.row < n - 1 { return Pos { row: p.row + 1, col: 0 } }
+        return p
+    }
+    let bytes = std.bytes.of_str(line)
+    let nc = word_forward(bytes, p.col)
+    if nc >= len {
+        if p.row < n - 1 { return Pos { row: p.row + 1, col: 0 } }
+        return Pos { row: p.row, col: len }
+    }
+    Pos { row: p.row, col: nc }
+}
+
+// findWordBackward: back one, skip whitespace, skip the same-type run; from
+// column 0 carry to the previous line's end (empty previous line stops there).
+pub fn word_bwd_ml(c: Vec<str>, p: Pos) -> Pos {
+    if p.col > 0 {
+        let line = c[p.row].clone()
+        let bytes = std.bytes.of_str(line)
+        return Pos { row: p.row, col: word_backward(bytes, p.col) }
+    }
+    if p.row > 0 {
+        let pr = p.row - 1
+        let line = c[pr].clone()
+        let len = line.len()
+        if len == 0 { return Pos { row: pr, col: 0 } }
+        let bytes = std.bytes.of_str(line)
+        return Pos { row: pr, col: word_backward(bytes, len) }
+    }
+    p
+}
+
+// findWordEnd: last char of the current/next word run. Ported line-by-line
+// from js/textBuffer.js findWordEnd (its next-line quirks included).
+pub fn word_end_ml(c: Vec<str>, p: Pos) -> Pos {
+    let n = c.len()
+    if p.row >= n { return p }
+    let r = p.row
+    let col = p.col
+    if col >= line_len(c, r) {
+        if r < n - 1 {
+            r = r + 1
+            col = 0
+        } else {
+            return p
+        }
+    }
+    let line = c[r].clone()
+    let len = line.len()
+    // advance past the current position to avoid finding the same word
+    let cc = col + 1
+    if cc >= len {
+        if r < n - 1 {
+            r = r + 1
+            let next = c[r].clone()
+            let nlen = next.len()
+            let j = skip_ws(next, 0)
+            let capped = if nlen > 0 { if j > nlen - 1 { nlen - 1 } else { j } } else { 0 }
+            return Pos { row: r, col: capped }
+        }
+        let capped = if len > 0 { len - 1 } else { 0 }
+        return Pos { row: r, col: capped }
+    }
+    cc = skip_ws(line, cc)
+    if cc < len {
+        let t = char_type(line.byte(cc))
+        cc = run_last(line, cc, t)
+    }
+    let capped = if len > 0 { if cc > len - 1 { len - 1 } else { cc } } else { 0 }
+    Pos { row: r, col: capped }
+}
+
+// --- Find char (f/F/t/T), scanning across lines ---
+
+// Forward scan. incl=true (f) starts at the char AFTER the cursor;
+// incl=false (t) starts AT the cursor (JS semantics).
+pub fn find_char_fwd(c: Vec<str>, p: Pos, ch: u8, incl: bool) -> Option<Pos> {
+    let total = total_len(c)
+    if incl && p.col < line_len(c, p.row) {
+        return scan_fwd(c, to_lin(c, p) + 1, ch, total)
+    }
+    // at (or past) end of line: the next char is the first char of the next
+    // non-empty line, which sits at this very linear offset
+    scan_fwd(c, to_lin(c, p), ch, total)
+}
+
+fn scan_fwd(c: Vec<str>, start: u64, ch: u8, total: u64) -> Option<Pos> {
+    loop (off: u64 = start) {
+        if off >= total { break .None }
+        let p = from_lin(c, off)
+        if line_at(c, p.row).byte(p.col) == ch { break .Some(p) }
+        continue(off + 1)
+    }
+}
+
+// Backward scan. incl=true (F) starts at the char BEFORE the cursor;
+// incl=false (T) starts AT the cursor.
+pub fn find_char_bwd(c: Vec<str>, p: Pos, ch: u8, incl: bool) -> Option<Pos> {
+    let start = to_lin(c, p)
+    let from = if incl {
+        if start == 0 { return .None }
+        start - 1
+    } else {
+        start
+    }
+    loop (off: u64 = from) {
+        let p = from_lin(c, off)
+        if line_at(c, p.row).byte(p.col) == ch { break .Some(p) }
+        if off == 0 { break .None }
+        continue(off - 1)
+    }
+}
+
+// --- Word ranges ---
+
+// Strict range (js/textBuffer.js getWordRangeAt): None when off a word char.
+pub fn word_range_strict(c: Vec<str>, p: Pos) -> Option<(u64, u64)> {
+    let line = line_at(c, p.row)
+    if p.col >= line.len() { return .None }
+    if !is_word_byte(line.byte(p.col)) { return .None }
+    let start = p.col
+    let end = p.col
+    while start > 0 && is_word_byte(line.byte(start - 1)) { start = start - 1 }
+    while end < line.len() && is_word_byte(line.byte(end)) { end = end + 1 }
+    .Some((start, end))
+}
+
+// Command range (js/helixCommands.js getWordRangeAt): moves forward to the
+// next word when off a word char; None only past end of line.
+pub fn word_range_cmd(c: Vec<str>, p: Pos) -> Option<(u64, u64)> {
+    let line = line_at(c, p.row)
+    if p.col >= line.len() { return .None }
+    if !is_word_byte(line.byte(p.col)) {
+        let next = word_fwd_ml(c, p)
+        let r = word_range_cmd(c, next)
+        if r == .None { return .Some((p.col, p.col)) }
+        return r
+    }
+    let start = p.col
+    let end = p.col
+    while start > 0 && is_word_byte(line.byte(start - 1)) { start = start - 1 }
+    while end < line.len() && is_word_byte(line.byte(end)) { end = end + 1 }
+    .Some((start, end))
+}
+
+// --- Bracket matching (same line, depth scan; port of js findMatchBracket) ---
+
+pub fn match_bracket(c: Vec<str>, p: Pos) -> Option<Pos> {
+    let line = line_at(c, p.row)
+    if p.col >= line.len() { return .None }
+    let ch = line.byte(p.col)
+    let match_ch = 0u8
+    let opening = false
+    if ch == '(' { match_ch = ')'; opening = true }
+    else if ch == ')' { match_ch = '('; opening = false }
+    else if ch == '[' { match_ch = ']'; opening = true }
+    else if ch == ']' { match_ch = '['; opening = false }
+    else if ch == '{' { match_ch = '}'; opening = true }
+    else if ch == '}' { match_ch = '{'; opening = false }
+    else { return .None }
+    let len = line.len()
+    if opening {
+        let depth: u64 = 0
+        return loop (i: u64 = p.col) {
+            if i >= len { break .None }
+            let b = line.byte(i)
+            if b == ch { depth = depth + 1 }
+            if b == match_ch { depth = depth - 1 }
+            if depth == 0 { break .Some(Pos { row: p.row, col: i }) }
+            continue(i + 1)
+        }
+    }
+    let depth: u64 = 0
+    return loop (i: u64 = p.col) {
+        let b = line.byte(i)
+        if b == ch { depth = depth + 1 }
+        if b == match_ch { depth = depth - 1 }
+        if depth == 0 { break .Some(Pos { row: p.row, col: i }) }
+        if i == 0 { break .None }
+        continue(i - 1)
+    }
+}
+
+// --- Search (literal, case-sensitive — a deliberate Helixert deviation) ---
+
+pub fn search_matches(c: Vec<str>, q: str) -> Vec<(u64, u64, u64)> {
+    let out: Vec<(u64, u64, u64)> = []
+    if q.len() == 0 { return out }
+    let ql = q.len()
+    let step = if ql > 1 { ql } else { 1 }
+    for r in 0..c.len() {
+        let line = c[r]
+        let idx: u64 = 0
+        let more = true
+        while more {
+            let found = line.find_from(q, idx) ?? (line.len() + 1)
+            if found > line.len() {
+                more = false
+            } else {
+                out.push((r, found, found + ql))
+                idx = found + step
+            }
+        }
+    }
+    out
+}
+
+// --- Completion check (normalized: trailing whitespace trimmed, trailing
+// blank lines stripped; port of js isComplete) ---
+
+pub fn trim_end(line: str) -> str {
+    let len = line.len()
+    if len == 0 { return line.clone() }
+    let end = loop (i: u64 = len) {
+        if i == 0 { break 0 }
+        let b = line.byte(i - 1)
+        if b == ' ' || b == '\t' || b == '\r' { continue(i - 1) }
+        break i
+    }
+    if end == len { line.clone() } else { line[0..end].clone() }
+}
+
+fn normalize(lines: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in lines { out.push(trim_end(l)) }
+    while !out.is_empty() && out[out.len() - 1].len() == 0 {
+        out = out[0..out.len() - 1].to_vec()
+    }
+    out
+}
+
+pub fn is_complete(c: Vec<str>, target: Vec<str>) -> bool {
+    let cur = normalize(c)
+    let tgt = normalize(target)
+    if cur.len() != tgt.len() { return false }
+    let i: u64 = 0
+    while i < cur.len() {
+        if cur[i] != tgt[i] { return false }
+        i = i + 1
+    }
+    true
+}
+
+// --- Content mutations (pure: return new content) ---
+
+pub fn update_line(c: Vec<str>, r: u64, new_line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < c.len() {
+        if i == r { out.push(new_line.clone()) } else { out.push(c[i].clone()) }
+        i = i + 1
+    }
+    out
+}
+
+pub fn insert_line(c: Vec<str>, r: u64, new_line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i <= c.len() {
+        if i == r { out.push(new_line.clone()) }
+        if i < c.len() { out.push(c[i].clone()) }
+        i = i + 1
+    }
+    if r > c.len() { out.push(new_line.clone()) }
+    out
+}
+
+pub fn insert_text(c: Vec<str>, r: u64, col: u64, text: str) -> Vec<str> {
+    let line = line_at(c, r)
+    let len = line.len()
+    let at = if col > len { len } else { col }
+    let b = line.floor_char_boundary(at)
+    let nl = line[0..b].clone()
+    nl.push(text)
+    nl.push(line[b..line.len()].clone())
+    update_line(c, r, nl)
+}
+
+pub fn delete_line(c: Vec<str>, r: u64) -> (Vec<str>, str) {
+    if r >= c.len() { return (c.clone(), "") }
+    let deleted = c[r].clone()
+    if c.len() <= 1 { return ([""], deleted) }
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < c.len() {
+        if i != r { out.push(c[i].clone()) }
+        i = i + 1
+    }
+    (out, deleted)
+}
+
+// Delete the range [ (sr,sc), (er,ec) ). Returns the new content and the
+// deleted text (multi-line joins with "\n"). Port of js deleteRange.
+pub fn delete_range(c: Vec<str>, sr: u64, sc: u64, er: u64, ec: u64) -> (Vec<str>, str) {
+    if sr == er {
+        let line = line_at(c, sr)
+        let len = line.len()
+        if sc == 0 && ec >= len && c.len() > 1 {
+            // full line: remove it entirely
+            return delete_line(c, sr)
+        }
+        let b0 = line.floor_char_boundary(if sc > len { len } else { sc })
+        let b1 = line.floor_char_boundary(if ec > len { len } else { ec })
+        let deleted = line[b0..b1].clone()
+        let nl = line[0..b0].clone()
+        nl.push(line[b1..line.len()].clone())
+        return (update_line(c, sr, nl), deleted)
+    }
+    let first = line_at(c, sr)
+    let last = line_at(c, er)
+    if sc == 0 && ec >= last.len() {
+        // line-wise selection: remove the selected lines entirely
+        let deleted_parts: Vec<str> = []
+        let i = sr
+        while i <= er {
+            deleted_parts.push(line_at(c, i))
+            i = i + 1
+        }
+        let deleted = deleted_parts[0].clone()
+        let j: u64 = 1
+        while j < deleted_parts.len() {
+            deleted.push("\n")
+            deleted.push(deleted_parts[j].clone())
+            j = j + 1
+        }
+        let out: Vec<str> = []
+        let k: u64 = 0
+        while k < c.len() {
+            if k < sr || k > er { out.push(c[k].clone()) }
+            k = k + 1
+        }
+        if out.len() == 0 { out.push("") }
+        return (out, deleted)
+    }
+    // partial multi-line
+    let fb0 = first.floor_char_boundary(if sc > first.len() { first.len() } else { sc })
+    let lb1 = last.floor_char_boundary(if ec > last.len() { last.len() } else { ec })
+    let deleted = first[fb0..first.len()].clone()
+    deleted.push("\n")
+    let i = sr + 1
+    while i < er {
+        deleted.push(line_at(c, i))
+        deleted.push("\n")
+        i = i + 1
+    }
+    deleted.push(last[0..lb1].clone())
+    let nl = first[0..fb0].clone()
+    nl.push(last[lb1..last.len()].clone())
+    let out: Vec<str> = []
+    let k: u64 = 0
+    while k < c.len() {
+        if k == sr { out.push(nl.clone()) }
+        else if k > sr && k <= er { () }
+        else { out.push(c[k].clone()) }
+        k = k + 1
+    }
+    (out, deleted)
+}
+
+pub fn yank_range(c: Vec<str>, sr: u64, sc: u64, er: u64, ec: u64) -> str {
+    if sr == er {
+        let line = line_at(c, sr)
+        let b0 = line.floor_char_boundary(if sc > line.len() { line.len() } else { sc })
+        let b1 = line.floor_char_boundary(if ec > line.len() { line.len() } else { ec })
+        return line[b0..b1].clone()
+    }
+    let first = line_at(c, sr)
+    let last = line_at(c, er)
+    let fb0 = first.floor_char_boundary(if sc > first.len() { first.len() } else { sc })
+    let lb1 = last.floor_char_boundary(if ec > last.len() { last.len() } else { ec })
+    let text = first[fb0..first.len()].clone()
+    text.push("\n")
+    let i = sr + 1
+    while i < er {
+        text.push(line_at(c, i))
+        text.push("\n")
+        i = i + 1
+    }
+    text.push(last[0..lb1].clone())
+    text
+}
+
+// Paste after the cursor (port of js pasteAfter). Returns new content + cursor.
+pub fn paste_after(c: Vec<str>, p: Pos, text: str) -> (Vec<str>, Pos) {
+    let lines = text.split("\n")
+    if lines.len() == 1 {
+        let line = line_at(c, p.row)
+        let len = line.len()
+        let insert_col = p.col + 1
+        if insert_col > len { insert_col = len }
+        let b = line.floor_char_boundary(insert_col)
+        let nl = line[0..b].clone()
+        nl.push(text)
+        nl.push(line[b..line.len()].clone())
+        let out = update_line(c, p.row, nl)
+        let final_col = insert_col + text.len() - 1
+        let cp = clamp_pos(out, Pos { row: p.row, col: final_col })
+        return (out, cp)
+    }
+    // multi-line: split the current line after the cursor, insert the block
+    let line = line_at(c, p.row)
+    let len = line.len()
+    let split = p.col + 1
+    if split > len { split = len }
+    let b = line.floor_char_boundary(split)
+    let before = line[0..b]
+    let after = line[b..line.len()]
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < c.len() {
+        if i == p.row {
+            out.push(before.clone())
+            for l in lines { out.push(l.clone()) }
+            if p.row + 1 < c.len() {
+                let merged = c[p.row + 1].clone()
+                merged.push(after.clone())
+                out.push(merged)
+                i = i + 2
+            } else {
+                out.push(after.clone())
+                i = i + 1
+            }
+        } else {
+            out.push(c[i].clone())
+            i = i + 1
+        }
+    }
+    // cursor lands on the last pasted line, on its last char
+    let last_len = line_len(out, p.row + lines.len() - 1)
+    let cursor_col = if last_len > 0 { last_len - 1 } else { 0 }
+    (out, clamp_pos(out, Pos { row: p.row + lines.len() - 1, col: cursor_col }))
+}
+
+pub fn first_non_blank(line: str) -> u64 {
+    let len = line.len()
+    loop (i: u64 = 0) {
+        if i >= len { break len }
+        if !is_space_byte(line.byte(i)) { break i }
+        continue(i + 1)
+    }
+}

@@ -1,0 +1,10 @@
+Package {
+    name: "desktop"
+    entry: "helixert.desktop.main"
+    deps: [
+        Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true }
+        Dep { name: "core" }
+    ]
+    // terminal carries its own (empty) FFI surface; no C of our own.
+    ffi: .Some { value: Ffi { symbols: [] } }
+}

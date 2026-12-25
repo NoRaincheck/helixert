@@ -1,0 +1,206 @@
+namespace helixert.core
+
+// Helixert core — character classification and single-line word motions.
+// Shared primitives used by buffer.blood (multi-line wrappers).
+
+pub fn is_space_byte(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+pub fn is_word_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+pub fn is_punct_byte(b: u8) -> bool {
+    if is_space_byte(b) { return false }
+    if is_word_byte(b) { return false }
+    b != 0u8
+}
+
+// 0 = space, 1 = word, 2 = punct
+pub fn char_type(b: u8) -> u64 {
+    if is_space_byte(b) { return 0 }
+    if is_word_byte(b) { return 1 }
+    if is_punct_byte(b) { return 2 }
+    0
+}
+
+// --- Word motions on a single line (byte slice) ---
+// Returns the new column index.
+
+pub fn word_forward(line: [u8], col: u64) -> u64 {
+    let len: u64 = line.len()
+    if col >= len { return len }
+    let start_type: u64 = char_type(line[col])
+    // skip same-type run, then whitespace (matches js findWordForward fallback)
+    let after_run: u64 = if start_type != 0 {
+        skip_same_type(line, col, start_type)
+    } else {
+        col
+    }
+    let after_ws: u64 = skip_spaces(line, after_run)
+    if after_ws >= len { return len }
+    after_ws
+}
+
+fn skip_spaces_back(line: [u8], col: u64) -> u64 {
+    loop (i: u64 = col) {
+        if !is_space_byte(line[i]) { break i }
+        if i == 0 { break 0 }
+        continue(i - 1)
+    }
+}
+
+fn skip_same_type_back(line: [u8], col: u64, t: u64) -> u64 {
+    loop (i: u64 = col) {
+        if i == 0 { break 0 }
+        let prev: u64 = i - 1
+        if char_type(line[prev]) != t { break i }
+        continue(prev)
+    }
+}
+
+pub fn word_backward(line: [u8], col: u64) -> u64 {
+    if col == 0 { return 0 }
+    let c1: u64 = col - 1
+    // skip whitespace backward
+    let c2: u64 = skip_spaces_back(line, c1)
+    let t: u64 = char_type(line[c2])
+    if t == 0 { return c2 }
+    skip_same_type_back(line, c2, t)
+}
+
+fn skip_spaces(line: [u8], col: u64) -> u64 {
+    let len: u64 = line.len()
+    loop (i: u64 = col) {
+        if i >= len { break i }
+        if !is_space_byte(line[i]) { break i }
+        continue(i + 1)
+    }
+}
+
+fn skip_same_type(line: [u8], col: u64, t: u64) -> u64 {
+    let len: u64 = line.len()
+    loop (i: u64 = col) {
+        if i >= len { break i }
+        if char_type(line[i]) != t { break i }
+        continue(i + 1)
+    }
+}
+
+pub fn word_end(line: [u8], col: u64) -> u64 {
+    let len: u64 = line.len()
+    if len == 0 { return 0 }
+    if col >= len { return len - 1 }
+    // advance one to avoid finding same word
+    let c1: u64 = col + 1
+    if c1 >= len { return len - 1 }
+    // skip whitespace forward
+    let c2: u64 = skip_spaces(line, c1)
+    if c2 >= len { return len - 1 }
+    let t: u64 = char_type(line[c2])
+    // move to last char of this run
+    let end: u64 = skip_same_type(line, c2, t)
+    if end == 0 { return 0 }
+    end - 1
+}
+
+pub fn main() -> u8 { 0 }
+
+// --- WASM FFI (stateless; the host holds the serialized state blob) ---
+//
+// ABI: `f(s: [u8], mut out: [u8]) -> i32` — bytes written, 0 on bad input.
+//   hx_new   s = level index as ASCII digits        -> state bytes
+//   hx_press s = state bytes + token as final line  -> new state bytes
+//   hx_view  s = state bytes                        -> view bytes
+// Traps return 0; check blood_last_trap_code() on the same thread.
+
+fn write_out(v: Vec<u8>, mut out: [u8]) -> i32 {
+    let n = v.len()
+    if n > out.len() {
+        return 0
+    }
+    let i: u64 = 0
+    while i < n {
+        out[i] = v[i]
+        i = i + 1
+    }
+    n.to_i32()
+}
+
+@export("hx_new")
+pub fn hx_new(s: [u8], mut out: [u8]) -> i32 {
+    let text = std.text.from_utf8_slice(s) ?? ""
+    let lv = std.num.parse_u64(text) ?? 999999999
+    if lv >= level_count() {
+        return 0
+    }
+    write_out(encode_state(new_game(lv)), mut out)
+}
+
+@export("hx_press")
+pub fn hx_press(s: [u8], mut out: [u8]) -> i32 {
+    let text = std.text.from_utf8_slice(s) ?? ""
+    // the token is the final line; scan back for its leading newline
+    let len = text.len()
+    let found = false
+    let nl = 0
+    let i = len
+    while i > 0 && !found {
+        if text.byte(i - 1) == 10u8 {
+            nl = i - 1
+            found = true
+        }
+        i = i - 1
+    }
+    if !found {
+        return 0
+    }
+    let state = text[0..nl + 1].clone()
+    let token = text[nl + 1..len].clone()
+    let g = decode_state(state)
+    press(mut g, token)
+    write_out(encode_state(g), mut out)
+}
+
+@export("hx_view")
+pub fn hx_view(s: [u8], mut out: [u8]) -> i32 {
+    let text = std.text.from_utf8_slice(s) ?? ""
+    let g = decode_state(text)
+    write_out(encode_view(view(g)), mut out)
+}
+
+test "char_type space" {
+    assert char_type(' ') == 0
+}
+
+test "char_type word" {
+    assert char_type('a') == 1
+    assert char_type('Z') == 1
+    assert char_type('0') == 1
+    assert char_type('_') == 1
+}
+
+test "char_type punct" {
+    assert char_type('.') == 2
+    assert char_type('(') == 2
+}
+
+test "word_forward basic" {
+    // "hello world" -> from 0 should go to 6
+    let line: [u8] = std.bytes.of_str("hello world")
+    let r: u64 = word_forward(line, 0)
+    assert r == 6
+}
+
+test "word_backward basic" {
+    let line: [u8] = std.bytes.of_str("hello world")
+    let r: u64 = word_backward(line, 6)
+    assert r == 0
+}
+
+test "word_end basic" {
+    let line: [u8] = std.bytes.of_str("hello world")
+    let r: u64 = word_end(line, 0)
+    assert r == 4
+}

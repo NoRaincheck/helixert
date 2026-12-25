@@ -1,0 +1,9 @@
+Package {
+    name: "core"
+    entry: "helixert.core.main"
+    ffi: Ffi { symbols: [
+        "hx_new",
+        "hx_press",
+        "hx_view"
+    ] }
+}

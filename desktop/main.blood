@@ -1,0 +1,584 @@
+namespace helixert.desktop
+
+// Helixert — macOS/native TUI host over `pkg/tui`.
+//
+// The engine lives in `core/` (shared with the web WASM host); this file only
+// renders `helixert.core.view(g)` and feeds terminal events into
+// `helixert.core.press`. Styling comes from `tui.Theme.dark(...)` — the same
+// ui.tokens DARK palette the web CSS uses.
+
+// --- App state ---
+
+@derive(Copy)
+enum Msg {
+    Next,        // win overlay: next level
+    Retry,       // win overlay: play this level again
+    Stay,        // win overlay: keep editing
+    Pick(u64),   // level picker: jump to level i
+    PickerClose,
+}
+
+struct State {
+    game: helixert.core.Game
+    completed: Vec<bool> // per level, in-memory only
+    picker: bool
+    win_closed: bool
+}
+
+fn fresh_completed() -> Vec<bool> {
+    let out: Vec<bool> = []
+    let i: u64 = 0
+    while i < helixert.core.level_count() {
+        out.push(false)
+        i = i + 1
+    }
+    out
+}
+
+fn initial_state() -> State {
+    State {
+        game: helixert.core.new_game(0),
+        completed: fresh_completed(),
+        picker: false,
+        win_closed: false,
+    }
+}
+
+// --- Key decoding: terminal events -> engine tokens ---
+
+fn code_to_str(code: u32) -> str {
+    let b = std.bytes.Bytes.new()
+    if code < 0x80u32 {
+        b.push_byte(code.to_u8())
+    } else if code < 0x800u32 {
+        b.push_byte((0xc0u32 | (code >> 6)).to_u8())
+        b.push_byte((0x80u32 | (code & 0x3fu32)).to_u8())
+    } else if code < 0x10000u32 {
+        b.push_byte((0xe0u32 | (code >> 12)).to_u8())
+        b.push_byte((0x80u32 | ((code >> 6) & 0x3fu32)).to_u8())
+        b.push_byte((0x80u32 | (code & 0x3fu32)).to_u8())
+    } else {
+        b.push_byte((0xf0u32 | (code >> 18)).to_u8())
+        b.push_byte((0x80u32 | ((code >> 12) & 0x3fu32)).to_u8())
+        b.push_byte((0x80u32 | ((code >> 6) & 0x3fu32)).to_u8())
+        b.push_byte((0x80u32 | (code & 0x3fu32)).to_u8())
+    }
+    std.text.from_utf8_slice(b.view_of()) ?? ""
+}
+
+fn token_for(code: u32) -> str {
+    if code == terminal.KEY_ESCAPE { "Escape" }
+    else if code == terminal.KEY_ENTER { "Enter" }
+    else if code == terminal.KEY_TAB { "Tab" }
+    else if code == terminal.KEY_BACKSPACE { "Backspace" }
+    else if code == terminal.KEY_DELETE { "Delete" }
+    else if code == terminal.KEY_LEFT { "ArrowLeft" }
+    else if code == terminal.KEY_RIGHT { "ArrowRight" }
+    else if code == terminal.KEY_UP { "ArrowUp" }
+    else if code == terminal.KEY_DOWN { "ArrowDown" }
+    else if code >= 32u32 && code <= 126u32 { code_to_str(code) }
+    else if code >= 128u32 { code_to_str(code) }
+    else { "" }
+}
+
+fn do_press(mut s: State, token: str) {
+    helixert.core.press(mut s.game, token)
+    if helixert.core.won_now(s.game) && !s.completed[s.game.level] {
+        s.completed[s.game.level] = true
+    }
+}
+
+fn start_level(mut s: State, idx: u64) {
+    let n = helixert.core.level_count()
+    let i = if idx >= n { n - 1 } else { idx }
+    s.game = helixert.core.new_game(i)
+    s.picker = false
+    s.win_closed = false
+}
+
+fn on_key(mut s: State, ev: terminal.Event) -> tui.Action {
+    match ev {
+        terminal.Event.Key { code, mods, kind, .. } => {
+            if kind == terminal.KEY_RELEASE {
+                return tui.Action.None
+            }
+            if (mods & terminal.MOD_CTRL) != 0u8 {
+                // host shortcuts (the engine never sees ctrl combos except redo)
+                if code == 117u32 { // Ctrl+U -> redo alias
+                    do_press(mut s, "Ctrl+U")
+                    return tui.Action.Redraw
+                }
+                if code == 108u32 { // Ctrl+L -> level picker
+                    s.picker = !s.picker
+                    return tui.Action.Redraw
+                }
+                if code == 114u32 { // Ctrl+R -> reset level
+                    start_level(mut s, s.game.level)
+                    return tui.Action.Redraw
+                }
+                return tui.Action.None // Ctrl-C quits via the runtime; rest ignored
+            }
+            if (mods & terminal.MOD_ALT) != 0u8 && code == 46u32 { // Alt-.
+                do_press(mut s, "Alt-.")
+                return tui.Action.Redraw
+            }
+            if s.picker {
+                if code == terminal.KEY_ESCAPE {
+                    s.picker = false
+                }
+                return tui.Action.Redraw
+            }
+            let vw = helixert.core.view(s.game)
+            if vw.won && !s.win_closed {
+                if code == terminal.KEY_ENTER {
+                    start_level(mut s, s.game.level + 1)
+                    return tui.Action.Redraw
+                }
+                if code == terminal.KEY_ESCAPE {
+                    s.win_closed = true
+                    return tui.Action.Redraw
+                }
+            }
+            let tok = token_for(code)
+            if tok.len() > 0 {
+                do_press(mut s, tok)
+            }
+            tui.Action.Redraw
+        },
+        _ => tui.Action.None,
+    }
+}
+
+fn on_msg(mut s: State, move msg: Msg) -> tui.Action {
+    match msg {
+        .Next => {
+            start_level(mut s, s.game.level + 1)
+            tui.Action.Redraw
+        },
+        .Retry => {
+            start_level(mut s, s.game.level)
+            tui.Action.Redraw
+        },
+        .Stay => {
+            s.win_closed = true
+            tui.Action.Redraw
+        },
+        .Pick(i) => {
+            start_level(mut s, i)
+            tui.Action.Redraw
+        },
+        .PickerClose => {
+            s.picker = false
+            tui.Action.Redraw
+        },
+    }
+}
+
+// --- Rendering ---
+
+// highlight kinds: 0 base, 1 selected, 2 match, 3 current match, 4 bracket,
+// 5 navigation target (green), 6 cursor
+fn kind_at(vw: helixert.core.View, row: u64, col: u64) -> u64 {
+    if vw.cursor.row == row && vw.cursor.col == col {
+        return 6
+    }
+    let mi = vw.match_idx
+    if mi >= 0 && mi.to_u64() < vw.matches.len() {
+        let m = vw.matches[mi.to_u64()]
+        if m.0 == row && col >= m.1 && col < m.2 {
+            return 3
+        }
+    }
+    let k: u64 = 0
+    let en = vw.extras.len()
+    let x: u64 = 0
+    while x < en {
+        let e = vw.extras[x]
+        if e.0 == row && col >= e.1 && col < e.2 {
+            k = 2
+        }
+        x = x + 1
+    }
+    let mn = vw.matches.len()
+    let i: u64 = 0
+    while i < mn {
+        let m = vw.matches[i]
+        if m.0 == row && col >= m.1 && col < m.2 {
+            k = 2
+        }
+        i = i + 1
+    }
+    match vw.sel {
+        .Some((sr, sc, er, ec)) => {
+            let inside = if row > sr && row < er {
+                true
+            } else if row == sr && row == er {
+                col >= sc && col < ec
+            } else if row == sr {
+                col >= sc
+            } else if row == er {
+                col < ec
+            } else {
+                false
+            }
+            if inside {
+                k = 1
+            }
+        },
+        .None => (),
+    }
+    if k == 0 {
+        match vw.bracket {
+            .Some(p) => {
+                if p.row == row && p.col == col {
+                    return 4
+                }
+            },
+            .None => (),
+        }
+        match vw.tgt_word {
+            .Some((r, s0, e0)) => {
+                if r == row && col >= s0 && col < e0 {
+                    return 5
+                }
+            },
+            .None => (),
+        }
+    }
+    k
+}
+
+fn style_for(th: tui.Theme, kind: u64) -> tui.Style {
+    match kind {
+        6 => tui.Style { reverse: true },
+        3 => tui.Style {
+            foreground: th.accent.foreground,
+            background: th.overlay,
+            attributes: th.accent.attributes,
+            bold: true,
+            underline: true,
+        },
+        2 => tui.Style {
+            foreground: th.accent.foreground,
+            attributes: th.accent.attributes,
+            underline: true,
+        },
+        1 => tui.Style { background: th.selected },
+        4 => tui.Style {
+            foreground: th.link.foreground,
+            attributes: th.link.attributes,
+            bold: true,
+        },
+        5 => tui.Style {
+            foreground: th.ok.foreground,
+            attributes: th.ok.attributes,
+            bold: true,
+        },
+        _ => tui.Style { foreground: th.text.foreground, attributes: th.text.attributes },
+    }
+}
+
+fn render_line(mut v: tui.View<Msg>, th: tui.Theme, vw: helixert.core.View, row: u64, line: str) {
+    let n = line.len()
+    v.rich { v =>
+        if n == 0 {
+            let k = if vw.cursor.row == row && vw.cursor.col == 0 { 6 } else { 0 }
+            v.span(" ", style_for(th, k))
+        } else {
+            // walk char boundaries; merge runs of equal highlight kind
+            let run_start: u64 = 0
+            let cur_kind = kind_at(vw, row, 0)
+            let bi: u64 = 1
+            while bi < n {
+                let bb = line.byte(bi)
+                if (bb & 0x80u8) != 0x80u8 {
+                    let k = kind_at(vw, row, bi)
+                    if k != cur_kind {
+                        v.span(line[run_start..bi].clone(), style_for(th, cur_kind))
+                        run_start = bi
+                        cur_kind = k
+                    }
+                }
+                bi = bi + 1
+            }
+            v.span(line[run_start..n].clone(), style_for(th, cur_kind))
+            if vw.cursor.row == row && vw.cursor.col >= n {
+                // cursor resting just past the last char: a block on empty space
+                v.span(" ", style_for(th, 6))
+            }
+        }
+    }
+}
+
+fn render_instructions(mut v: tui.View<Msg>, th: tui.Theme, text: str) {
+    let parts = text.split("`")
+    let n = parts.len()
+    v.rich(width: .Fill, wrap: true) { v =>
+        let plain = tui.Style { foreground: th.text.foreground, attributes: th.text.attributes }
+        let key = tui.Style {
+            foreground: th.accent.foreground,
+            attributes: th.accent.attributes,
+            bold: true,
+        }
+        let i: u64 = 0
+        let odd = false
+        while i < n {
+            if parts[i].len() > 0 {
+                if odd {
+                    v.span(parts[i], key)
+                } else {
+                    v.span(parts[i], plain)
+                }
+            }
+            odd = !odd
+            i = i + 1
+        }
+    }
+}
+
+fn mode_label(mode: u64) -> str {
+    match mode {
+        1 => " INSERT ",
+        2 => " SELECT ",
+        3 => " MATCH ",
+        _ => " NORMAL ",
+    }
+}
+
+fn mode_pen(th: tui.Theme, mode: u64) -> tui.InkPen {
+    match mode {
+        1 => th.ok,
+        2 => th.link,
+        3 => th.accent,
+        _ => th.warn,
+    }
+}
+
+fn status_right(vw: helixert.core.View) -> str {
+    if vw.search_mode {
+        return "/${vw.query}"
+    }
+    if vw.count > 0 {
+        return "${vw.count}"
+    }
+    if vw.buffer.len() > 0 {
+        return vw.buffer.clone()
+    }
+    if vw.replace_pending {
+        return "replace pending"
+    }
+    if vw.log.len() > 0 {
+        return vw.log.clone()
+    }
+    ""
+}
+
+fn draw(mut s: State, mut v: tui.View<Msg>) {
+    let th = v.theme()
+    let vw = helixert.core.view(s.game)
+    let done: u64 = 0
+    let ci: u64 = 0
+    while ci < s.completed.len() {
+        if s.completed[ci] {
+            done = done + 1
+        }
+        ci = ci + 1
+    }
+    v.col(width: .Fill, height: .Fill) { v =>
+        // header
+        v.row(width: .Fill, height: .fixed(1), background: th.raised, padding: .x(1), gap: 1) { v =>
+            v.text(
+                "${vw.world_name} — ${vw.level_name}",
+                tui.TextOptions {
+                    foreground: th.title.foreground,
+                    attributes: th.title.attributes,
+                    bold: true,
+                },
+            )
+            v.spacer(.Fill, .fixed(1))
+            v.text(
+                "Level ${vw.level_in_world}/${vw.levels_in_world} · ${done} done",
+                tui.TextOptions {
+                    foreground: th.quiet.foreground,
+                    attributes: th.quiet.attributes,
+                },
+            )
+        }
+        // instructions with `key` chips
+        render_instructions(mut v, th, vw.instructions.clone())
+        // editor
+        tui.kit.panel(
+            mut v,
+            "editor",
+            "",
+            tui.Box {
+                width: .Fill,
+                height: .Fill,
+                border: .Single,
+                background: th.sunken,
+                clip: true,
+            },
+            { mut v =>
+                let ln = vw.lines.len()
+                let r: u64 = 0
+                while r < ln {
+                    render_line(mut v, th, vw, r, vw.lines[r].clone())
+                    r = r + 1
+                }
+                if vw.tgt_lines.len() > 0 {
+                    v.divider()
+                    v.text(
+                        "Goal:",
+                        tui.TextOptions {
+                            foreground: th.faint.foreground,
+                            attributes: th.faint.attributes,
+                        },
+                    )
+                    let tn = vw.tgt_lines.len()
+                    let t: u64 = 0
+                    while t < tn {
+                        v.text(
+                            vw.tgt_lines[t].clone(),
+                            tui.TextOptions {
+                                foreground: th.ok.foreground,
+                                attributes: th.ok.attributes,
+                            },
+                        )
+                        t = t + 1
+                    }
+                }
+            },
+        )
+        // status bar
+        let pen = mode_pen(th, vw.mode)
+        v.row(width: .Fill, height: .fixed(1), background: th.raised, padding: .x(1), gap: 1) { v =>
+            v.text(
+                "--${mode_label(vw.mode)}--",
+                tui.TextOptions {
+                    foreground: pen.foreground,
+                    attributes: pen.attributes,
+                    bold: true,
+                },
+            )
+            v.spacer(.Fill, .fixed(1))
+            v.text(
+                status_right(vw),
+                tui.TextOptions {
+                    foreground: th.quiet.foreground,
+                    attributes: th.quiet.attributes,
+                },
+            )
+        }
+    }
+    // win overlay
+    if vw.won && !s.win_closed {
+        v.overlay(
+            "win",
+            tui.Overlay {
+                width: .fixed(46),
+                height: .Hug,
+                background: th.overlay,
+                border: .Single,
+                border_color: th.accent.foreground,
+                padding: .all(1),
+            },
+        ) { v =>
+            v.col(gap: 1) { v =>
+                v.text(
+                    "Level complete!",
+                    tui.TextOptions {
+                        foreground: th.ok.foreground,
+                        attributes: th.ok.attributes,
+                        bold: true,
+                    },
+                )
+                if vw.level + 1 < helixert.core.level_count() {
+                    v.button("win_next", "Next level (Enter)", .Next)
+                }
+                v.row(gap: 1) { v =>
+                    v.button("win_retry", "Play again", .Retry)
+                    v.button("win_stay", "Keep editing", .Stay)
+                }
+            }
+        }
+    }
+    // level picker overlay
+    if s.picker {
+        v.overlay(
+            "picker",
+            tui.Overlay {
+                width: .fixed(52),
+                height: .Hug,
+                background: th.overlay,
+                border: .Single,
+                border_color: th.border,
+                padding: .all(1),
+            },
+        ) { v =>
+            v.col(gap: 1) { v =>
+                v.text(
+                    "Select a level",
+                    tui.TextOptions {
+                        foreground: th.title.foreground,
+                        attributes: th.title.attributes,
+                        bold: true,
+                    },
+                )
+                let total = helixert.core.level_count()
+                let r: u64 = 0
+                while r < 5 {
+                    v.row(gap: 1) { v =>
+                        let c: u64 = 0
+                        while c < 9 {
+                            let idx = r * 9 + c
+                            if idx < total {
+                                let num = idx + 1u64
+                                let done_now = s.completed[idx]
+                                let fg = if done_now { th.ok } else { th.quiet }
+                                v.button(
+                                    "lv${num}",
+                                    "${num}",
+                                    .Pick(idx),
+                                    tui.ButtonOptions {
+                                        foreground: fg.foreground,
+                                        attributes: fg.attributes,
+                                    },
+                                )
+                            }
+                            c = c + 1
+                        }
+                    }
+                    r = r + 1
+                }
+                v.button("picker_close", "Close (Esc)", .PickerClose)
+            }
+        }
+    }
+}
+
+// --- Entry ---
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
+        let config = tui.RunConfig { title: "Helixert" }
+        let caps = terminal.caps_from_env()
+        let rt = tui.Runtime.new<Msg>(80, 24, ui.tokens.Theme.Dark, caps, config)
+        let wake = terminal.WakeChannel.open()
+        defer terminal.WakeChannel.close(move wake)
+        let inbox = std.sync.Channel.new<Msg>(16)
+        defer std.sync.Channel.release(inbox)
+
+        let state = initial_state()
+        let status = tui.run(
+            mut rt,
+            mut state,
+            config,
+            wake,
+            inbox,
+            { mut s, mut v => draw(mut s, mut v) },
+            { mut s, move msg => on_msg(mut s, msg) },
+            { mut s, ev, _ => on_key(mut s, ev) },
+        )
+        if status == 0 { 0 } else { 1 }
+    }
+}

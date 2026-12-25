@@ -7,11 +7,10 @@
 
 # Build output
 dist/
+helixert.wasm
+helixert-tui
 
-# Dependencies
-node_modules/
-
-# Playwright
-test-results/
-playwright-report/
-PROMPTS.md
+# Blood toolchain state and caches
+.blood/
+.cache/
+.local/

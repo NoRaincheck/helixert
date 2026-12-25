@@ -1,0 +1,360 @@
+namespace helixert.core
+
+// Helixert — engine tests: the par harness replays every level solution
+// through `press` (the same entry point the hosts use), plus a subset of
+// command-semantics tests pinning the deliberate deviations and the JS
+// quirks we keep.
+
+// --- Par harness ---
+
+test "par: every level solution wins, within par and wizard" {
+    // sentinels: on failure the assert message reveals the first bad level
+    let bad_win: u64 = 999
+    let bad_par: u64 = 999
+    let bad_wiz: u64 = 999
+    let i: u64 = 0
+    while i < level_count() {
+        let sol = solution(i)
+        let lv = level(i)
+        let g = new_game(i)
+        let won = false
+        let j: u64 = 0
+        while j < sol.len() && !won {
+            press(mut g, sol[j].clone())
+            j = j + 1
+            won = won_now(g)
+        }
+        if !won && bad_win == 999 { bad_win = i }
+        if j > lv.par && bad_par == 999 { bad_par = i }
+        if sol.len() > lv.wizard && bad_wiz == 999 { bad_wiz = i }
+        i = i + 1
+    }
+    assert bad_win == 999
+    assert bad_par == 999
+    assert bad_wiz == 999
+}
+
+// --- Movement / counts ---
+
+test "lone 0 is a no-op; digits accumulate counts" {
+    let g = new_game(0)
+    g.content = ["a", "b", "c", "d"]
+    g.cursor = pos(1, 0)
+    press(mut g, "0")
+    assert g.cursor.row == 1
+    assert g.count == 0
+    press(mut g, "2")
+    press(mut g, "j")
+    assert g.cursor.row == 3
+}
+
+test "count survives plain f (JS quirk: f does not reset count)" {
+    let g = new_game(0)
+    g.content = ["aaa", "bbb", "ccc", "ddd"]
+    g.cursor = pos(0, 0)
+    press(mut g, "3")
+    press(mut g, "f")
+    press(mut g, "b")
+    assert g.count == 3
+    press(mut g, "j")
+    assert g.cursor.row == 3
+}
+
+test "g-goto: ge, count G, gg" {
+    let g = new_game(0)
+    g.content = ["a", "b", "c", "d"]
+    g.cursor = pos(0, 0)
+    press(mut g, "g")
+    press(mut g, "e")
+    assert g.cursor.row == 3
+    press(mut g, "2")
+    press(mut g, "g")
+    press(mut g, "G")
+    assert g.cursor.row == 1
+    press(mut g, "g")
+    press(mut g, "g")
+    assert g.cursor.row == 0
+}
+
+// --- Operators ---
+
+test "operator + e deletes to the word end (JS: end = last char)" {
+    let g = new_game(0)
+    g.content = ["hello world"]
+    g.cursor = pos(0, 0)
+    press(mut g, "d")
+    assert g.operator == 1
+    assert g.content[0] == "hello world"
+    press(mut g, "e")
+    // findWordEnd lands ON the last char ('o'), and ranges are exclusive:
+    // "hell" goes, the 'o' and the rest stay (JS engine semantics).
+    assert g.content[0] == "o world"
+    assert g.yank == "hell"
+    assert g.operator == 0
+}
+
+test "dw deletes the word under the cursor" {
+    let g = new_game(0)
+    g.content = ["abc def"]
+    g.cursor = pos(0, 0)
+    press(mut g, "d")
+    press(mut g, "w")
+    assert g.content[0] == " def"
+    assert g.yank == "abc"
+}
+
+test "operator + f deletes through the found char" {
+    let g = new_game(0)
+    g.content = ["abcdef"]
+    g.cursor = pos(0, 0)
+    press(mut g, "d")
+    press(mut g, "f")
+    press(mut g, "b")
+    assert g.content[0] == "cdef"
+    assert g.yank == "ab"
+}
+
+test "lone d with no selection is operator-pending (no char fallback)" {
+    let g = new_game(0)
+    g.content = ["abc def"]
+    g.cursor = pos(0, 0)
+    press(mut g, "d")
+    assert g.operator == 1
+    assert g.content[0] == "abc def"
+    press(mut g, "Escape")
+    assert g.operator == 0
+}
+
+// --- Selection ---
+
+test "x selects the line; d removes the line; u restores" {
+    let g = new_game(0)
+    g.content = ["ab", "cd"]
+    g.cursor = pos(0, 0)
+    press(mut g, "x")
+    assert g.has_sel
+    press(mut g, "d")
+    // full-line selection deletes the line outright (line-wise branch)
+    assert g.content.len() == 1
+    assert g.content[0] == "cd"
+    assert g.yank == "ab"
+    press(mut g, "u")
+    assert g.content.len() == 2
+    assert g.content[0] == "ab"
+}
+
+test "select mode extends with w; d deletes and returns to NORMAL" {
+    let g = new_game(0)
+    g.content = ["hello world"]
+    g.cursor = pos(0, 0)
+    press(mut g, "v")
+    assert g.mode == 2
+    press(mut g, "w")
+    assert g.cursor.col == 5
+    press(mut g, "d")
+    assert g.content[0] == " world"
+    assert g.mode == 0
+}
+
+test "percent selects the file; y yanks lines joined with newline" {
+    let g = new_game(0)
+    g.content = ["ab", "cd"]
+    press(mut g, "%")
+    assert g.has_sel
+    press(mut g, "y")
+    assert g.yank == "ab\ncd"
+}
+
+test "p pastes after the cursor" {
+    let g = new_game(0)
+    g.content = ["abc"]
+    g.cursor = pos(0, 0)
+    press(mut g, "%")
+    press(mut g, "y")
+    press(mut g, "p")
+    assert g.content[0] == "aabcbc"
+}
+
+// --- Dot repeat ---
+
+test "dot replays a delete at the saved range" {
+    let g = new_game(0)
+    g.content = ["ab cd"]
+    g.cursor = pos(0, 0)
+    press(mut g, "v")
+    press(mut g, "w")
+    press(mut g, "d")
+    assert g.content[0] == " cd"
+    assert g.dot_kind == 1
+    press(mut g, ".")
+    assert g.content[0] == "d"
+    assert g.yank == " c"
+}
+
+test "replace dot chain replaces chars as the cursor moves" {
+    let g = new_game(0)
+    g.content = ["aaa"]
+    g.cursor = pos(0, 0)
+    press(mut g, "r")
+    press(mut g, "X")
+    assert g.content[0] == "Xaa"
+    assert g.dot_kind == 2
+    press(mut g, "l")
+    press(mut g, "l")
+    press(mut g, ".")
+    assert g.content[0] == "XaX"
+}
+
+test "change dot replays the word change with the typed text" {
+    let g = new_game(0)
+    g.content = ["cat sat mat"]
+    g.cursor = pos(0, 0)
+    press(mut g, "c")
+    press(mut g, "w")
+    assert g.mode == 1
+    press(mut g, "d")
+    press(mut g, "o")
+    press(mut g, "g")
+    press(mut g, "Escape")
+    assert g.mode == 0
+    assert g.content[0] == "dog sat mat"
+    press(mut g, "l")
+    press(mut g, "l")
+    press(mut g, ".")
+    // dot: change the word under the cursor ("sat") to "dog". The cursor
+    // stays where it is (js never moves it to the selection start); the
+    // typed text is inserted AT the cursor.
+    assert g.content[0] == "dog dog mat"
+}
+
+// --- Replace pending ---
+
+test "replace ignores multi-byte tokens; pending persists (JS quirk)" {
+    let g = new_game(0)
+    g.content = ["ab"]
+    g.cursor = pos(0, 0)
+    press(mut g, "r")
+    press(mut g, "é")
+    assert g.replace_pending
+    assert g.content[0] == "ab"
+    press(mut g, "Z")
+    assert !g.replace_pending
+    assert g.content[0] == "Zb"
+}
+
+// --- Insert sessions ---
+
+test "insert session is one undo unit; U redoes it" {
+    let g = new_game(0)
+    g.content = ["ab"]
+    g.cursor = pos(0, 0)
+    press(mut g, "i")
+    press(mut g, "x")
+    press(mut g, "y")
+    assert g.content[0] == "xyab"
+    press(mut g, "Escape")
+    assert g.mode == 0
+    press(mut g, "u")
+    assert g.content[0] == "ab"
+    assert g.cursor.row == 0
+    assert g.cursor.col == 0
+    press(mut g, "U")
+    assert g.content[0] == "xyab"
+}
+
+// --- Search ---
+
+test "search jumps to the next match; n and N cycle" {
+    let g = new_game(0)
+    g.content = ["the cat and the hat"]
+    g.cursor = pos(0, 0)
+    press(mut g, "/")
+    press(mut g, "t")
+    press(mut g, "h")
+    press(mut g, "e")
+    press(mut g, "Enter")
+    assert g.cursor.row == 0
+    assert g.cursor.col == 12
+    press(mut g, "n")
+    assert g.cursor.col == 0
+    press(mut g, "N")
+    assert g.cursor.col == 12
+}
+
+test "s selects all matches; extras collapse on non-operator tokens" {
+    let g = new_game(0)
+    g.content = ["a b a"]
+    g.cursor = pos(0, 0)
+    press(mut g, "s")
+    press(mut g, "a")
+    press(mut g, "Enter")
+    assert g.has_sel
+    assert g.extras.len() == 1
+    press(mut g, "l")
+    assert g.extras.len() == 0
+}
+
+test "s + d deletes every match; yank joins in document order" {
+    let g = new_game(0)
+    g.content = ["a b a c a"]
+    g.cursor = pos(0, 0)
+    press(mut g, "s")
+    press(mut g, "a")
+    press(mut g, "Enter")
+    assert g.extras.len() == 2
+    press(mut g, "d")
+    assert g.content[0] == " b  c "
+    assert g.yank == "aaa"
+    assert !g.has_sel
+}
+
+test "s + y yanks all matches joined with newline" {
+    let g = new_game(0)
+    g.content = ["a b a"]
+    g.cursor = pos(0, 0)
+    press(mut g, "s")
+    press(mut g, "a")
+    press(mut g, "Enter")
+    press(mut g, "y")
+    assert g.yank == "a\na"
+}
+
+// --- Match mode ---
+
+test "match mode: mm jumps to the bracket pair" {
+    let g = new_game(0)
+    g.content = ["(x)"]
+    g.cursor = pos(0, 0)
+    press(mut g, "m")
+    assert g.mode == 3
+    press(mut g, "m")
+    assert g.mode == 0
+    assert g.cursor.col == 2
+}
+
+test "match mode: miw selects the word under the cursor" {
+    let g = new_game(0)
+    g.content = ["foo bar"]
+    g.cursor = pos(0, 0)
+    press(mut g, "m")
+    press(mut g, "i")
+    press(mut g, "w")
+    assert g.mode == 2
+    assert g.sel_start.col == 0
+    assert g.sel_end.col == 3
+}
+
+// --- Alt-. repeat ---
+
+test "alt-dot repeats the f motion; exhausts without moving" {
+    let g = new_game(0)
+    g.content = ["aXbXc"]
+    g.cursor = pos(0, 0)
+    press(mut g, "f")
+    press(mut g, "X")
+    assert g.cursor.col == 1
+    press(mut g, "Alt-.")
+    assert g.cursor.col == 3
+    press(mut g, "Alt-.")
+    assert g.cursor.col == 3
+}
