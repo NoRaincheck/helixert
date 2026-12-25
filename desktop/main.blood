@@ -177,7 +177,7 @@ fn on_msg(mut s: State, move msg: Msg) -> tui.Action {
 // --- Rendering ---
 
 // highlight kinds: 0 base, 1 selected, 2 match, 3 current match, 4 bracket,
-// 5 target word, 6 cursor
+// 5 navigation target (green), 6 cursor
 fn kind_at(vw: helixert.core.View, row: u64, col: u64) -> u64 {
     if vw.cursor.row == row && vw.cursor.col == col {
         return 6

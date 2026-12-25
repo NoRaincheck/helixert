@@ -32,7 +32,8 @@ namespace helixert.core
 //   MM:<r>,<s>,<e>   search matches (repeatable)
 //   MI:<n>           current match index (-1 = none)
 //   BR:<r>,<c>       bracket matching the cursor (omitted when none)
-//   TW:<r>,<s>,<e>   target-word highlight (omitted when none)
+//   TW:<r>,<s>,<e>   navigation-target highlight (word run or single char;
+//                    omitted when none) — hosts paint this green
 //   WK:<0|1>         won
 
 pub struct View {
@@ -68,11 +69,19 @@ pub fn view(g: Game) -> View {
     let per = level_count() / world_count()
     let in_world = g.level - lv.world * per + 1
     let bracket = match_bracket(g.content, g.cursor)
-    let tgt_word: Option<(u64, u64, u64)> = if lv.has_target && lv.tgt_word {
+    // Navigation goal highlight: the whole word when the level marks the
+    // target as a word, otherwise the single target character (e.g. `$`,
+    // `@`, a line-end char). Bounds-guarded so edited-away coordinates never
+    // render a bogus range.
+    let tgt_word: Option<(u64, u64, u64)> = if !lv.has_target {
+        .None
+    } else if lv.tgt_word {
         match word_range_strict(g.content, pos(lv.tgt_row, lv.tgt_col)) {
             .Some((s0, e0)) => .Some((lv.tgt_row, s0, e0)),
             .None => .None,
         }
+    } else if lv.tgt_row < g.content.len() && lv.tgt_col < line_len(g.content, lv.tgt_row) {
+        .Some((lv.tgt_row, lv.tgt_col, lv.tgt_col + 1))
     } else {
         .None
     }
@@ -273,6 +282,74 @@ test "view bracket highlight follows the cursor" {
         },
         .None => assert false,
     }
+}
+
+test "every navigation level highlights its target" {
+    // sentinel: on failure the assert message reveals the first bad level
+    let bad: u64 = 999
+    let i: u64 = 0
+    while i < level_count() {
+        let lv = level(i)
+        if lv.has_target && bad == 999 {
+            let g = new_game(i)
+            let v = view(g)
+            match v.tgt_word {
+                .Some((r, s0, e0)) => {
+                    // highlight sits on the level's target cell, over real content
+                    if r != lv.tgt_row {
+                        bad = i
+                    } else if s0 > lv.tgt_col || lv.tgt_col >= e0 {
+                        bad = i
+                    } else if s0 >= e0 {
+                        bad = i
+                    } else if lv.tgt_row >= v.lines.len() {
+                        bad = i
+                    } else if lv.tgt_col >= v.lines[lv.tgt_row].len() {
+                        bad = i
+                    }
+                },
+                .None => { bad = i },
+            }
+        }
+        i = i + 1
+    }
+    assert bad == 999
+}
+
+test "the target highlight covers the cursor once the solution lands" {
+    // ties the highlight to the win condition: replaying the reference
+    // solution must win, and the winning cursor must sit inside TW
+    let bad: u64 = 999
+    let i: u64 = 0
+    while i < level_count() {
+        let lv = level(i)
+        if lv.has_target && bad == 999 {
+            let g = new_game(i)
+            let sol = solution(i)
+            let won = false
+            let j: u64 = 0
+            while j < sol.len() && !won {
+                press(mut g, sol[j].clone())
+                j = j + 1
+                won = won_now(g)
+            }
+            if !won {
+                bad = i
+            } else {
+                let v = view(g)
+                match v.tgt_word {
+                    .Some((r, s0, e0)) => {
+                        if g.cursor.row != r || g.cursor.col < s0 || g.cursor.col >= e0 {
+                            bad = i
+                        }
+                    },
+                    .None => { bad = i },
+                }
+            }
+        }
+        i = i + 1
+    }
+    assert bad == 999
 }
 
 test "encode_view round-trips through the line protocol" {
