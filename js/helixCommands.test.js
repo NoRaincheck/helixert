@@ -1,8 +1,9 @@
 // Helixert — Command Engine Tests
 // Tests for helixCommands.js operator-pending and dot-repeat behavior.
 
-import { describe, it } from "jsr:@std/testing/bdd";
-import { assertEquals } from "jsr:@std/assert";
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+const assertEquals = (a, b) => assert.deepStrictEqual(a, b);
 import * as gs from "./gameState.js";
 import * as tb from "./textBuffer.js";
 import * as hc from "./helixCommands.js";

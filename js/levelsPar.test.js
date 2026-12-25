@@ -5,8 +5,9 @@
 // its advertised `par`. Catches: unreachable pars, broken levels, and
 // engine regressions that make taught strategies impossible.
 
-import { describe, it } from "jsr:@std/testing/bdd";
-import { assertEquals } from "jsr:@std/assert";
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+const assertEquals = (a, b) => assert.deepStrictEqual(a, b);
 import * as gs from "./gameState.js";
 import * as hc from "./helixCommands.js";
 import { levels } from "./levels.js";

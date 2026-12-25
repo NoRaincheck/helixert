@@ -2,6 +2,7 @@
 
 import * as gs from "./gameState.js";
 import * as hc from "./helixCommands.js";
+import { loadBlood } from "./blood.js";
 import { hideCelebration, hideModal, initializeDOM } from "./ui-components.js";
 import {
   checkWinCondition,
@@ -14,7 +15,16 @@ import {
 } from "./event-handlers.js";
 
 // --- Initialize ---
-document.addEventListener("DOMContentLoaded", () => {
+document.addEventListener("DOMContentLoaded", async () => {
+  try {
+    await loadBlood();
+  } catch (err) {
+    console.error("Failed to load Blood engine:", err);
+    const status = document.getElementById("status-bar");
+    if (status) status.textContent = "BLOOD ENGINE FAILED TO LOAD";
+    return;
+  }
+
   initializeDOM();
   loadSavedProgress();
   loadLevel(0);

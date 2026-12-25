@@ -15,3 +15,5 @@ node_modules/
 test-results/
 playwright-report/
 PROMPTS.md
+helixert.wasm
+.blood/

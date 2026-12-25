@@ -1,0 +1,12 @@
+Package {
+    name: "core"
+    entry: "helixert.core.main"
+    ffi: Ffi { symbols: [
+        "hx_word_forward",
+        "hx_word_backward",
+        "hx_word_end",
+        "hx_char_type",
+        "hx_lines_equal",
+        "hx_check_cursor_target"
+    ] }
+}

@@ -1,0 +1,224 @@
+namespace helixert
+
+// --- Character classification (ASCII, matches JS engine) ---
+
+pub fn is_space_byte(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+pub fn is_word_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+pub fn is_punct_byte(b: u8) -> bool {
+    if is_space_byte(b) { return false }
+    if is_word_byte(b) { return false }
+    b != 0u8
+}
+
+// 0 = space, 1 = word, 2 = punct
+pub fn char_type(b: u8) -> u64 {
+    if is_space_byte(b) { return 0 }
+    if is_word_byte(b) { return 1 }
+    if is_punct_byte(b) { return 2 }
+    0
+}
+
+// --- Word motions on a single line (byte slice) ---
+// Returns the new column index.
+
+pub fn word_forward(line: [u8], col: u64) -> u64 {
+    let len: u64 = line.len()
+    if col >= len { return len }
+    let c: u64 = col
+    let t: u64 = char_type(line[c])
+    // Skip current run of same-type non-space chars
+    if t != 0 {
+        loop (i: u64 = c) {
+            if i >= len { break; c = i }
+            if char_type(line[i]) != t { c = i; break }
+            if i + 1 >= len { c = i + 1; break }
+            continue(i + 1)
+        }
+    }
+    // re-read c after loop (Blood loops return values; easier to use mutable pattern via shadowing)
+    // But we need mutable c. Use a struct-like approach.
+    word_forward_impl(line, col)
+}
+
+fn word_forward_impl(line: [u8], col: u64) -> u64 {
+    let len: u64 = line.len()
+    if col >= len { return len }
+    let start_type: u64 = char_type(line[col])
+    // skip same-type run
+    let after_run: u64 = if start_type != 0 {
+        skip_same_type(line, col, start_type)
+    } else {
+        col
+    }
+    // skip whitespace
+    let after_ws: u64 = skip_spaces(line, after_run)
+    if after_ws >= len { return len }
+    after_ws
+}
+
+fn skip_same_type(line: [u8], col: u64, t: u64) -> u64 {
+    let len: u64 = line.len()
+    loop (i: u64 = col) {
+        if i >= len { break i }
+        if char_type(line[i]) != t { break i }
+        continue(i + 1)
+    }
+}
+
+fn skip_spaces(line: [u8], col: u64) -> u64 {
+    let len: u64 = line.len()
+    loop (i: u64 = col) {
+        if i >= len { break i }
+        if !is_space_byte(line[i]) { break i }
+        continue(i + 1)
+    }
+}
+
+pub fn word_backward(line: [u8], col: u64) -> u64 {
+    if col == 0 { return 0 }
+    let c1: u64 = col - 1
+    // skip whitespace backward
+    let c2: u64 = skip_spaces_back(line, c1)
+    let t: u64 = char_type(line[c2])
+    if t == 0 { return c2 }
+    skip_same_type_back(line, c2, t)
+}
+
+fn skip_spaces_back(line: [u8], col: u64) -> u64 {
+    loop (i: u64 = col) {
+        if !is_space_byte(line[i]) { break i }
+        if i == 0 { break 0 }
+        continue(i - 1)
+    }
+}
+
+fn skip_same_type_back(line: [u8], col: u64, t: u64) -> u64 {
+    loop (i: u64 = col) {
+        if i == 0 { break 0 }
+        let prev: u64 = i - 1
+        if char_type(line[prev]) != t { break i }
+        continue(prev)
+    }
+}
+
+pub fn word_end(line: [u8], col: u64) -> u64 {
+    let len: u64 = line.len()
+    if len == 0 { return 0 }
+    if col >= len { return if len == 0 { 0 } else { len - 1 } }
+    // advance one to avoid finding same word
+    let c1: u64 = col + 1
+    if c1 >= len { return len - 1 }
+    // skip whitespace forward
+    let c2: u64 = skip_spaces(line, c1)
+    if c2 >= len { return len - 1 }
+    let t: u64 = char_type(line[c2])
+    // move to last char of this run
+    let end: u64 = skip_same_type(line, c2, t)
+    if end == 0 { return 0 }
+    end - 1
+}
+
+// --- Win condition helpers ---
+
+pub fn lines_equal(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let len: u64 = a.len()
+    loop (i: u64 = 0) {
+        if i >= len { break true }
+        if a[i] != b[i] { break false }
+        continue(i + 1)
+    }
+}
+
+pub fn check_cursor_target(cursor_row: u64, cursor_col: u64, target_row: u64, target_col: u64) -> bool {
+    cursor_row == target_row && cursor_col == target_col
+}
+
+// --- WASM exports ---
+// For wasm, [u8] params become (ptr, len). Return values are simple scalars.
+
+@export("hx_word_forward")
+pub fn hx_word_forward(line: [u8], col: u32) -> u32 {
+    let r: u64 = word_forward(line, col.to_u64())
+    r.to_u32()
+}
+
+@export("hx_word_backward")
+pub fn hx_word_backward(line: [u8], col: u32) -> u32 {
+    let r: u64 = word_backward(line, col.to_u64())
+    r.to_u32()
+}
+
+@export("hx_word_end")
+pub fn hx_word_end(line: [u8], col: u32) -> u32 {
+    let r: u64 = word_end(line, col.to_u64())
+    r.to_u32()
+}
+
+@export("hx_char_type")
+pub fn hx_char_type(b: u32) -> u32 {
+    let byte: u8 = b.to_u8()
+    let r: u64 = char_type(byte)
+    r.to_u32()
+}
+
+@export("hx_lines_equal")
+pub fn hx_lines_equal(a: [u8], b: [u8]) -> u32 {
+    if lines_equal(a, b) { 1u32 } else { 0u32 }
+}
+
+@export("hx_check_cursor_target")
+pub fn hx_check_cursor_target(cr: u32, cc: u32, tr: u32, tc: u32) -> u32 {
+    if check_cursor_target(cr.to_u64(), cc.to_u64(), tr.to_u64(), tc.to_u64()) { 1u32 } else { 0u32 }
+}
+
+pub fn main() -> u8 { 0 }
+
+test "char_type space" {
+    assert char_type(' ') == 0
+}
+
+test "char_type word" {
+    assert char_type('a') == 1
+    assert char_type('Z') == 1
+    assert char_type('0') == 1
+    assert char_type('_') == 1
+}
+
+test "char_type punct" {
+    assert char_type('.') == 2
+    assert char_type('(') == 2
+}
+
+test "word_forward basic" {
+    // "hello world" -> from 0 should go to 6
+    let line: [u8] = std.bytes.of_str("hello world")
+    let r: u64 = word_forward(line, 0)
+    assert r == 6
+}
+
+test "word_backward basic" {
+    let line: [u8] = std.bytes.of_str("hello world")
+    let r: u64 = word_backward(line, 6)
+    assert r == 0
+}
+
+test "word_end basic" {
+    let line: [u8] = std.bytes.of_str("hello world")
+    let r: u64 = word_end(line, 0)
+    assert r == 4
+}
+
+test "lines equal helper" {
+    let a: [u8] = std.bytes.of_str("abc")
+    let b: [u8] = std.bytes.of_str("abc")
+    let c: [u8] = std.bytes.of_str("abd")
+    assert lines_equal(a, b)
+    assert !lines_equal(a, c)
+}

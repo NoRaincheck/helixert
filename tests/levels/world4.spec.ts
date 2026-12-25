@@ -202,7 +202,8 @@ test.describe("World 4 — Find & Till", () => {
     await page.waitForTimeout(50);
     const pos = await getCursorPos(page);
     expect(pos.row).toBe(0);
-    expect(pos.col).toBe(13);
+    // 't' is till: land just before ')', which is at col 13 on "(content here)"
+    expect(pos.col).toBe(12);
   });
 
   test("4-17 g buffer survives modifier keys", async ({ page }) => {

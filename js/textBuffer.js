@@ -8,6 +8,13 @@ import {
   setCursorCol,
   setCursorRow,
 } from "./gameState.js";
+import {
+  bloodCharType,
+  bloodWordBackward,
+  bloodWordEnd,
+  bloodWordForward,
+  isBloodLoaded,
+} from "./blood.js";
 
 /**
  * Text buffer operations. All functions read/write through gameState.
@@ -69,6 +76,10 @@ function isPunctChar(ch) {
 }
 
 function charType(ch) {
+  if (isBloodLoaded()) {
+    const r = bloodCharType(ch);
+    if (r !== null) return r;
+  }
   if (/\s/.test(ch)) return 0;
   if (isWordChar(ch)) return 1;
   if (isPunctChar(ch)) return 2;
@@ -93,6 +104,16 @@ export function findWordForward(row, col) {
       return { row: r + 1, col: 0 };
     }
     return { row: r, col: c };
+  }
+
+  if (isBloodLoaded()) {
+    const nc = bloodWordForward(line, c);
+    if (nc !== null) {
+      if (nc >= line.length && r < content.length - 1) {
+        return { row: r + 1, col: 0 };
+      }
+      return { row: r, col: Math.min(nc, line.length) };
+    }
   }
 
   const type = charType(line[c]);
@@ -122,6 +143,10 @@ export function findWordBackward(row, col) {
   let c = col;
 
   if (c > 0) {
+    if (isBloodLoaded()) {
+      const nc = bloodWordBackward(content[r], c);
+      if (nc !== null) return { row: r, col: nc };
+    }
     c--;
     // Skip whitespace backward
     while (c > 0 && /\s/.test(content[r][c])) c--;

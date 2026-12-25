@@ -1,21 +1,49 @@
 # Helixert
 
 A browser-based game that teaches [Helix editor](https://helix-editor.com/)
-keybindings through 45 levels across 9 worlds. Helix uses **noun-verb**
-semantics — you select text first, then operate on it.
+keybindings through focused levels. Helix uses **noun-verb** semantics — you
+select text first, then operate on it.
+
+The core engine is written in [Blood](https://github.com/anomalyco/blood) and
+compiled to WebAssembly. The browser UI is a small static host that loads the
+WASM engine, so the game runs on GitHub Pages.
 
 Inspired by [vimMaster](https://github.com/renzorlive/vimmaster).
 
 ## How to Play
 
 ```sh
-# With Deno
-deno task dev
+# Build the Blood engine (WASM) + static site
+export PATH="$HOME/.blood/bin:$PATH"
+npm run build
+
+# Serve locally
+npm run dev
 # Then open http://localhost:3000
 ```
 
-Or serve statically with any HTTP server (ES6 modules require a server, not
-`file://`).
+The deployed `dist/` output is static and works on GitHub Pages.
+
+## Blood
+
+This repo is a Blood workspace:
+
+- `core/` — shared engine (WASM exports + tests), used by web and native
+- `desktop/` — native macOS Blood UI game (editor + Helix navigation) using the same engine
+- `js/` + `index.html` + `css/` — thin static web host that loads the Blood WASM engine and projects the editor UI (same DOM/layout contract for Playwright)
+
+```sh
+export PATH="$HOME/.blood/bin:$PATH"
+
+# Run Blood tests (workspace)
+blood test
+
+# Build web WASM engine
+npm run build
+
+# Build native macOS app
+npm run build:desktop
+```
 
 ## What You'll Learn
 
@@ -31,21 +59,6 @@ Or serve statically with any HTTP server (ES6 modules require a server, not
 | 7     | Spot Check        | Search                         | `/`, `?`, `n`, `N`          |
 | 8     | The Back Office   | Advanced Techniques            | `.`, `u`, `U`, `m`          |
 
-Each world has 5 levels (45 total), and later levels combine techniques from
-earlier worlds. Along the way you will also meet:
-
-- **Operator-pending changes** — `cw`, `dw` and friends work Vim-style even in
-  a noun-verb world.
-- **Dot repeat** — `.` replays your last change; combine with motions such as
-  `n` or `w` between repeats.
-- **Counts** — prefix motions like `3w`, `9j` or `11l`, and goto-line `5G`.
-- **Select all** (`%`) and **split-select** (`s`) for bulk edits via search.
-- **Match bracket** (`m`) to jump between `()`/`{}`/`[]`.
-- **Undo & redo** — `u` and `U`.
-- **Line bounds the Helix way** — `gl` line end, `gh` line start,
-  `gs` first non-blank. There are no `$` or `^` motions here; this is Helix,
-  not Vim.
-
 ## Helix vs Vim
 
 Helix uses **noun-verb** order (opposite of Vim):
@@ -60,17 +73,19 @@ Helix uses **noun-verb** order (opposite of Vim):
 ## Development
 
 ```sh
-deno task dev          # run the game at http://localhost:3000
-deno test              # engine unit tests
+npm run dev            # serve the game at http://localhost:3000
+npm run build          # build Blood WASM + static dist/ for GitHub Pages
+npm run test:blood     # Blood engine tests
+npm run test:unit      # JS engine unit tests (node:test)
 npx playwright test    # end-to-end tests
 ```
 
 ## Tech Stack
 
-- Vanilla HTML/CSS/JavaScript (ES6 modules)
-- Tailwind CSS (CDN)
-- Deno for development server
-- No frameworks, no build step
+- [Blood](https://github.com/anomalyco/blood) engine compiled to WebAssembly
+- Vanilla HTML/CSS/JavaScript (ES6 modules) UI host
+- Node for development/build scripts
+- Static output deployable to GitHub Pages
 
 ## Credits
 

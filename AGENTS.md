@@ -46,8 +46,23 @@ All worlds run through the single engine in `js/helixCommands.js`.
 | Dot repeat                    | `.` replays the last change                 |
 | Undo / Redo                   | `u` / `U`                                   |
 
+### Blood engine
+
+The project is a Blood workspace:
+- `core/` (`helixert` namespace) — shared engine primitives compiled to WASM and used by web/native.
+- `desktop/` — native macOS Blood UI app using the shared engine.
+- `js/` — minimal browser host that loads `helixert.wasm`.
+
+The Helix spec/semantics are the source of truth for behavior (not the previous JS implementation).
+
+- Run Blood tests: `blood test`
+- Build web (WASM + static dist): `npm run build`
+- Build native macOS app: `npm run build:desktop`
+
 ### Testing
 
-Run engine unit tests with: `deno test js/helixCommands.test.js`
+Run Blood engine tests with: `blood test`
+
+Run JS unit tests with: `npm run test:unit`
 
 Run end-to-end tests with: `npx playwright test`

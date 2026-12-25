@@ -1,0 +1,374 @@
+namespace helixert.desktop
+
+@derive(Copy, Eq)
+pub enum Msg { H, J, K, L, W, B, E, G, Gh, Gl, Gg, Esc, Reset, Next, Prev }
+
+pub struct State {
+    line0: str,
+    line1: str,
+    line2: str,
+    line3: str,
+    line4: str,
+    line5: str,
+    line_count: u64,
+    cur_row: u64,
+    cur_col: u64,
+    pending_g: bool,
+    level_index: u64,
+    goal_row: u64,
+    goal_col: u64,
+    goal_word: bool,
+    show_modal: bool,
+    done: bool,
+    name: str,
+    instructions: str,
+}
+
+fn line_at(s: State, row: u64) -> str {
+    if row == 0 { return s.line0.clone() }
+    if row == 1 { return s.line1.clone() }
+    if row == 2 { return s.line2.clone() }
+    if row == 3 { return s.line3.clone() }
+    if row == 4 { return s.line4.clone() }
+    return s.line5.clone()
+}
+
+fn line_len_of(s: State, row: u64) -> u64 {
+    std.bytes.of_str(line_at(s, row)).len()
+}
+
+fn last_col(s: State, row: u64) -> u64 {
+    let ll: u64 = line_len_of(s, row)
+    if ll == 0 { return 0 }
+    ll - 1
+}
+
+fn clamp(mut s: State) {
+    if s.line_count == 0 { s.line_count = 1 }
+    if s.cur_row >= s.line_count { s.cur_row = s.line_count - 1 }
+    let maxc: u64 = last_col(s, s.cur_row)
+    if s.cur_col > maxc { s.cur_col = maxc }
+}
+
+fn is_space(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' }
+fn is_word(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' }
+fn ctype(b: u8) -> u64 {
+    if is_space(b) { return 0 }
+    if is_word(b) { return 1 }
+    2
+}
+
+fn wf(line: [u8], col: u64) -> u64 { helixert.word_forward(line, col) }
+fn wb(line: [u8], col: u64) -> u64 { helixert.word_backward(line, col) }
+fn we(line: [u8], col: u64) -> u64 { helixert.word_end(line, col) }
+
+fn load(mut s: State, idx: u64) {
+    s.level_index = idx
+    s.pending_g = false
+    s.show_modal = false
+    s.done = false
+    s.cur_row = 0
+    s.cur_col = 0
+    if idx == 0 {
+        s.name = "Learning to Drive"
+        s.instructions = "Use h j k l to move. Reach the $ character."
+        s.line0 = "Move with h(left), j(down), k(up), l(right)."
+        s.line1 = "Your cursor starts here."
+        s.line2 = ""
+        s.line3 = "The goal is to navigate to the dollar sign below."
+        s.line4 = "Practice moving around the text."
+        s.line5 = "Find the $"
+        s.line_count = 6
+        s.cur_row = 1
+        s.cur_col = 5
+        s.goal_row = 5
+        s.goal_col = 9
+        s.goal_word = false
+    }
+    if idx == 1 {
+        s.name = "The Long Street"
+        s.instructions = "Use gh for line start, gl for line end. Reach end of first line."
+        s.line0 = "Jump to the start and end of this line."
+        s.line1 = "Practice makes perfect."
+        s.line2 = ""
+        s.line3 = ""
+        s.line4 = ""
+        s.line5 = ""
+        s.line_count = 2
+        s.goal_row = 0
+        s.goal_col = 38
+        s.goal_word = false
+    }
+    if idx == 2 {
+        s.name = "Hop the Blocks"
+        s.instructions = "Use w to jump forward by word. Land on the last T."
+        s.line0 = "S...T...T...T...T"
+        s.line1 = ""
+        s.line2 = ""
+        s.line3 = ""
+        s.line4 = ""
+        s.line5 = ""
+        s.line_count = 1
+        s.goal_row = 0
+        s.goal_col = 16
+        s.goal_word = true
+    }
+    if idx == 3 {
+        s.name = "Word Hop"
+        s.instructions = "Use w to jump to the start of the next word."
+        s.line0 = "hello helix world"
+        s.line1 = ""
+        s.line2 = ""
+        s.line3 = ""
+        s.line4 = ""
+        s.line5 = ""
+        s.line_count = 1
+        s.goal_row = 0
+        s.goal_col = 12
+        s.goal_word = true
+    }
+    if idx == 4 {
+        s.name = "Backtrack"
+        s.instructions = "Use b to jump backward by word."
+        s.line0 = "alpha beta gamma delta"
+        s.line1 = ""
+        s.line2 = ""
+        s.line3 = ""
+        s.line4 = ""
+        s.line5 = ""
+        s.line_count = 1
+        s.goal_row = 0
+        s.goal_col = 6
+        s.goal_word = true
+    }
+    if idx == 5 {
+        s.name = "Word's End"
+        s.instructions = "Use e to jump to end of words."
+        s.line0 = "one two three four"
+        s.line1 = ""
+        s.line2 = ""
+        s.line3 = ""
+        s.line4 = ""
+        s.line5 = ""
+        s.line_count = 1
+        s.goal_row = 0
+        s.goal_col = 13
+        s.goal_word = false
+    }
+    clamp(mut s)
+}
+
+fn total_levels() -> u64 { 6 }
+
+fn at_word_goal(s: State) -> bool {
+    if s.cur_row != s.goal_row { return false }
+    let line = std.bytes.of_str(line_at(s, s.cur_row))
+    let n = line.len()
+    let goal = s.goal_col
+    if goal >= n { return s.cur_col == goal }
+    let start = goal
+    // find start of word containing goal
+    let sidx = word_start_at(line, goal)
+    let eidx = word_end_excl_at(line, goal)
+    s.cur_col >= sidx && s.cur_col < eidx
+}
+
+fn word_start_at(line: [u8], pos: u64) -> u64 {
+    if pos == 0 { return 0 }
+    loop (i: u64 = pos) {
+        if i == 0 { break 0 }
+        let prev: u64 = i - 1
+        if is_space(line[prev]) { break i }
+        continue(prev)
+    }
+}
+
+fn word_end_excl_at(line: [u8], pos: u64) -> u64 {
+    let n = line.len()
+    loop (i: u64 = pos) {
+        if i >= n { break i }
+        if is_space(line[i]) { break i }
+        continue(i + 1)
+    }
+}
+
+fn won(s: State) -> bool {
+    if s.goal_word { return at_word_goal(s) }
+    s.cur_row == s.goal_row && s.cur_col == s.goal_col
+}
+
+fn after_move(mut s: State) {
+    clamp(mut s)
+    if won(s) {
+        if s.level_index + 1 >= total_levels() { s.done = true; s.show_modal = false }
+        else { s.show_modal = true }
+    }
+}
+
+fn do_h(mut s: State) { if s.cur_col > 0 { s.cur_col = s.cur_col - 1 }
+    after_move(mut s) }
+fn do_l(mut s: State) { let maxc = last_col(s, s.cur_row)
+    if s.cur_col < maxc { s.cur_col = s.cur_col + 1 }
+    after_move(mut s) }
+fn do_j(mut s: State) { if s.cur_row + 1 < s.line_count { s.cur_row = s.cur_row + 1 }
+    after_move(mut s) }
+fn do_k(mut s: State) { if s.cur_row > 0 { s.cur_row = s.cur_row - 1 }
+    after_move(mut s) }
+fn do_w(mut s: State) {
+    let line = std.bytes.of_str(line_at(s, s.cur_row))
+    let n = line.len()
+    if s.cur_col >= n {
+        if s.cur_row + 1 < s.line_count { s.cur_row = s.cur_row + 1; s.cur_col = 0 }
+        after_move(mut s)
+        return
+    }
+    let next = wf(line, s.cur_col)
+    if next >= n {
+        if s.cur_row + 1 < s.line_count { s.cur_row = s.cur_row + 1; s.cur_col = 0
+    after_move(mut s); return }
+        if n == 0 { s.cur_col = 0 } else { s.cur_col = n - 1 }
+        after_move(mut s)
+        return
+    }
+    s.cur_col = next
+    after_move(mut s)
+}
+fn do_b(mut s: State) {
+    if s.cur_col == 0 {
+        if s.cur_row > 0 { s.cur_row = s.cur_row - 1; s.cur_col = last_col(s, s.cur_row) }
+        after_move(mut s)
+        return
+    }
+    let line = std.bytes.of_str(line_at(s, s.cur_row))
+    s.cur_col = wb(line, s.cur_col)
+    after_move(mut s)
+}
+fn do_e(mut s: State) {
+    let line = std.bytes.of_str(line_at(s, s.cur_row))
+    let n = line.len()
+    if n == 0 { if s.cur_row + 1 < s.line_count { s.cur_row = s.cur_row + 1; s.cur_col = 0 }; after_move(mut s); return }
+    let epos = we(line, s.cur_col)
+    if epos <= s.cur_col && s.cur_row + 1 < s.line_count {
+        s.cur_row = s.cur_row + 1
+        s.cur_col = 0
+        let line2 = std.bytes.of_str(line_at(s, s.cur_row))
+        s.cur_col = we(line2, 0)
+        after_move(mut s)
+        return
+    }
+    s.cur_col = epos
+    after_move(mut s)
+}
+fn do_gh(mut s: State) { s.cur_col = 0
+    after_move(mut s) }
+fn do_gl(mut s: State) { s.cur_col = last_col(s, s.cur_row)
+    after_move(mut s) }
+fn do_gg(mut s: State) { s.cur_row = 0; s.cur_col = 0
+    after_move(mut s) }
+
+fn draw_line(st: State, row: u64, mut v: ui.View<Msg>) {
+    let text = line_at(st, row)
+    let prefix = if row == st.cur_row { "> " } else { "  " }
+    let line_no = if row == 0 { "1 " } else { if row == 1 { "2 " } else { if row == 2 { "3 " } else { if row == 3 { "4 " } else { if row == 4 { "5 " } else { "6 " } } } } }
+    let shown = "${prefix}${line_no}${text}"
+    v.label(shown)
+}
+
+fn draw(st: State, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { gap: 10.0, pad: ui.Insets.all(16.0) }) { mut v =>
+        v.label("HELIXERT — Blood UI")
+        v.label("Helix keybindings trainer. Navigate with h j k l w b e and g (gh/gl/gg).")
+
+        v.row("nav", ui.Box { gap: 8.0 }) { mut v =>
+            ui.kit.button(mut v, "prev", "Prev level", ui.kit.ButtonStyle {}, .Dark, Msg.Prev)
+            ui.kit.button(mut v, "reset", "Reset level", ui.kit.ButtonStyle {}, .Dark, Msg.Reset)
+            ui.kit.button(mut v, "next", "Next level", ui.kit.ButtonStyle {}, .Dark, Msg.Next)
+        }
+
+        let lvl_name = st.name
+        let instr = st.instructions
+        let info = "Level ${st.level_index + 1} / ${total_levels()} — ${lvl_name}"
+        v.label(info)
+        v.label(instr)
+
+        v.col("editor", ui.Box { gap: 4.0, pad: ui.Insets.all(8.0) }) { mut v =>
+            if st.line_count > 0 { draw_line(st, 0, mut v) }
+            if st.line_count > 1 { draw_line(st, 1, mut v) }
+            if st.line_count > 2 { draw_line(st, 2, mut v) }
+            if st.line_count > 3 { draw_line(st, 3, mut v) }
+            if st.line_count > 4 { draw_line(st, 4, mut v) }
+            if st.line_count > 5 { draw_line(st, 5, mut v) }
+        }
+
+        let status = "-- NORMAL --  row:${st.cur_row + 1} col:${st.cur_col + 1}  goal:${st.goal_row + 1}:${st.goal_col + 1}"
+        v.label(status)
+
+        if st.show_modal { v.label("LEVEL COMPLETE! Press Next level (or Enter).") }
+        if st.done { v.label("MASTERED! You completed the Blood UI demo levels.") }
+
+        v.label("Keys: h j k l w b e  g then h/l/g  (also buttons above)")
+
+        // key bindings
+        v.key(ui.KeyIn.Char { ch: 104u32 }, ui.Mods {}, Msg.H)
+        v.key(ui.KeyIn.Char { ch: 106u32 }, ui.Mods {}, Msg.J)
+        v.key(ui.KeyIn.Char { ch: 107u32 }, ui.Mods {}, Msg.K)
+        v.key(ui.KeyIn.Char { ch: 108u32 }, ui.Mods {}, Msg.L)
+        v.key(ui.KeyIn.Char { ch: 119u32 }, ui.Mods {}, Msg.W)
+        v.key(ui.KeyIn.Char { ch: 98u32 }, ui.Mods {}, Msg.B)
+        v.key(ui.KeyIn.Char { ch: 101u32 }, ui.Mods {}, Msg.E)
+        v.key(ui.KeyIn.Char { ch: 103u32 }, ui.Mods {}, Msg.G)
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Esc)
+        v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Next)
+    }
+}
+
+fn on(mut st: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+    match move msg {
+        Msg.H => { if st.pending_g { st.pending_g = false; do_gh(mut st) } else { do_h(mut st) } }
+        Msg.J => { st.pending_g = false; do_j(mut st) }
+        Msg.K => { st.pending_g = false; do_k(mut st) }
+        Msg.L => { if st.pending_g { st.pending_g = false; do_gl(mut st) } else { do_l(mut st) } }
+        Msg.W => { st.pending_g = false; do_w(mut st) }
+        Msg.B => { st.pending_g = false; do_b(mut st) }
+        Msg.E => { st.pending_g = false; do_e(mut st) }
+        Msg.G => {
+            if st.pending_g { st.pending_g = false; do_gg(mut st) }
+            else { st.pending_g = true }
+        }
+        Msg.Gh => { st.pending_g = false; do_gh(mut st) }
+        Msg.Gl => { st.pending_g = false; do_gl(mut st) }
+        Msg.Gg => { st.pending_g = false; do_gg(mut st) }
+        Msg.Esc => { st.pending_g = false }
+        Msg.Reset => { load(mut st, st.level_index) }
+        Msg.Next => {
+            if st.show_modal {
+                st.show_modal = false
+                let next = st.level_index + 1
+                if next < total_levels() { load(mut st, next) } else { st.done = true }
+            } else {
+                let next = st.level_index + 1
+                if next < total_levels() { load(mut st, next) }
+            }
+        }
+        Msg.Prev => {
+            if st.level_index > 0 { let prev = st.level_index - 1; load(mut st, prev) }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    let st: State = State {
+        line0: "", line1: "", line2: "", line3: "", line4: "", line5: "",
+        line_count: 1,
+        cur_row: 0, cur_col: 0,
+        pending_g: false,
+        level_index: 0,
+        goal_row: 0, goal_col: 0, goal_word: false,
+        show_modal: false, done: false,
+        name: "", instructions: "",
+    }
+    load(mut st, 0)
+    provide { ui.WindowHost } {
+        ui.app.run("Helixert", 900.0, 640.0, st, draw, on)
+    }
+}
