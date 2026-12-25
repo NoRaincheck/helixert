@@ -107,6 +107,69 @@ pub fn word_end(line: [u8], col: u64) -> u64 {
 
 pub fn main() -> u8 { 0 }
 
+// --- WASM FFI (stateless; the host holds the serialized state blob) ---
+//
+// ABI: `f(s: [u8], mut out: [u8]) -> i32` — bytes written, 0 on bad input.
+//   hx_new   s = level index as ASCII digits        -> state bytes
+//   hx_press s = state bytes + token as final line  -> new state bytes
+//   hx_view  s = state bytes                        -> view bytes
+// Traps return 0; check blood_last_trap_code() on the same thread.
+
+fn write_out(v: Vec<u8>, mut out: [u8]) -> i32 {
+    let n = v.len()
+    if n > out.len() {
+        return 0
+    }
+    let i: u64 = 0
+    while i < n {
+        out[i] = v[i]
+        i = i + 1
+    }
+    n.to_i32()
+}
+
+@export("hx_new")
+pub fn hx_new(s: [u8], mut out: [u8]) -> i32 {
+    let text = std.text.from_utf8_slice(s) ?? ""
+    let lv = std.num.parse_u64(text) ?? 999999999
+    if lv >= level_count() {
+        return 0
+    }
+    write_out(encode_state(new_game(lv)), mut out)
+}
+
+@export("hx_press")
+pub fn hx_press(s: [u8], mut out: [u8]) -> i32 {
+    let text = std.text.from_utf8_slice(s) ?? ""
+    // the token is the final line; scan back for its leading newline
+    let len = text.len()
+    let found = false
+    let nl = 0
+    let i = len
+    while i > 0 && !found {
+        if text.byte(i - 1) == 10u8 {
+            nl = i - 1
+            found = true
+        }
+        i = i - 1
+    }
+    if !found {
+        return 0
+    }
+    let state = text[0..nl + 1].clone()
+    let token = text[nl + 1..len].clone()
+    let g = decode_state(state)
+    press(mut g, token)
+    write_out(encode_state(g), mut out)
+}
+
+@export("hx_view")
+pub fn hx_view(s: [u8], mut out: [u8]) -> i32 {
+    let text = std.text.from_utf8_slice(s) ?? ""
+    let g = decode_state(text)
+    write_out(encode_view(view(g)), mut out)
+}
+
 test "char_type space" {
     assert char_type(' ') == 0
 }

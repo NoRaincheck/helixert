@@ -1,0 +1,298 @@
+namespace helixert.core
+
+// Helixert — view model: the render snapshot shared by both hosts.
+//
+// The TUI host consumes `view(g)` in-process; the web host gets `encode_view`
+// bytes over the WASM FFI and parses them. Semantic, not pre-rendered: each
+// host maps the fields onto its own styling (ui.tokens palette / CSS classes).
+//
+// Encoding protocol (newline-terminated lines; two positional raw-line blocks
+// first, then prefix-tagged lines; escaping as in the state protocol):
+//   NL:<n>           then n raw content lines
+//   TL:<k>           then k raw target-content lines
+//   MD:<n>           mode (0 NORMAL, 1 INSERT, 2 SELECT, 3 MATCH)
+//   SM:<0|1>         search prompt active
+//   SQ:<query>       search query being typed (escaped)
+//   SD:<1|-1>        last committed search direction
+//   RP:<0|1>         replace pending
+//   BN:<buffer>      pending g/f buffer (escaped; status-line display)
+//   CN:<n>           count prefix (0 = none)
+//   LG:<log>         command log (escaped)
+//   LV:<n>           level index
+//   LN:<name>        level name (escaped)
+//   WN:<name>        world name (escaped)
+//   LI:<n>           level within its world (1-based)
+//   LT:<n>           levels in the world
+//   IN:<text>        instructions (escaped; hosts render `backtick` chips)
+//   CR:<r>,<c>       cursor
+//   HS:<0|1>         has selection
+//   SR:<r>,<c>       normalized selection start (only when HS:1)
+//   ER:<r>,<c>       normalized selection end   (only when HS:1)
+//   EX:<r>,<s>,<e>   `s` multi-match extra ranges (repeatable)
+//   MM:<r>,<s>,<e>   search matches (repeatable)
+//   MI:<n>           current match index (-1 = none)
+//   BR:<r>,<c>       bracket matching the cursor (omitted when none)
+//   TW:<r>,<s>,<e>   target-word highlight (omitted when none)
+//   WK:<0|1>         won
+
+pub struct View {
+    pub mode: u64
+    pub search_mode: bool
+    pub query: str
+    pub dir: i64
+    pub replace_pending: bool
+    pub buffer: str
+    pub count: u64
+    pub log: str
+    pub level: u64
+    pub level_name: str
+    pub world_name: str
+    pub level_in_world: u64
+    pub levels_in_world: u64
+    pub instructions: str
+    pub lines: Vec<str>
+    pub cursor: Pos
+    pub sel: Option<(u64, u64, u64, u64)>
+    pub extras: Vec<(u64, u64, u64)>
+    pub matches: Vec<(u64, u64, u64)>
+    pub match_idx: i64
+    pub bracket: Option<Pos>
+    pub tgt_lines: Vec<str>
+    pub tgt_word: Option<(u64, u64, u64)>
+    pub won: bool
+}
+
+pub fn view(g: Game) -> View {
+    let lv = level(g.level)
+    let w = world(lv.world)
+    let per = level_count() / world_count()
+    let in_world = g.level - lv.world * per + 1
+    let bracket = match_bracket(g.content, g.cursor)
+    let tgt_word: Option<(u64, u64, u64)> = if lv.has_target && lv.tgt_word {
+        match word_range_strict(g.content, pos(lv.tgt_row, lv.tgt_col)) {
+            .Some((s0, e0)) => .Some((lv.tgt_row, s0, e0)),
+            .None => .None,
+        }
+    } else {
+        .None
+    }
+    let tgt_lines = if lv.has_target_content { lv.tc.clone() } else { [] }
+    View {
+        mode: g.mode,
+        search_mode: g.search_mode,
+        query: g.query.clone(),
+        dir: g.last_dir,
+        replace_pending: g.replace_pending,
+        buffer: g.buffer.clone(),
+        count: g.count,
+        log: g.log.clone(),
+        level: g.level,
+        level_name: lv.name.clone(),
+        world_name: w.name.clone(),
+        level_in_world: in_world,
+        levels_in_world: per,
+        instructions: lv.instructions.clone(),
+        lines: g.content.clone(),
+        cursor: g.cursor,
+        sel: sel_range(g),
+        extras: g.extras.clone(),
+        matches: g.matches.clone(),
+        match_idx: g.match_idx,
+        bracket,
+        tgt_lines,
+        tgt_word,
+        won: won_now(g),
+    }
+}
+
+pub fn encode_view(v: View) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    // positional: content lines, then target lines
+    b.push_str("NL:")
+    b.push_u64(v.lines.len())
+    b.push_byte(10u8)
+    let n = v.lines.len()
+    let i: u64 = 0
+    while i < n {
+        b.push_str(v.lines[i].clone())
+        b.push_byte(10u8)
+        i = i + 1
+    }
+    b.push_str("TL:")
+    b.push_u64(v.tgt_lines.len())
+    b.push_byte(10u8)
+    let k = v.tgt_lines.len()
+    let j: u64 = 0
+    while j < k {
+        b.push_str(v.tgt_lines[j].clone())
+        b.push_byte(10u8)
+        j = j + 1
+    }
+    // tagged scalars
+    b.push_str("MD:")
+    b.push_u64(v.mode)
+    b.push_byte(10u8)
+    b.push_str(if v.search_mode { "SM:1\n" } else { "SM:0\n" })
+    b.push_str("SQ:")
+    b.push_str(esc(v.query))
+    b.push_byte(10u8)
+    b.push_str("SD:")
+    b.push_i64(v.dir)
+    b.push_byte(10u8)
+    b.push_str(if v.replace_pending { "RP:1\n" } else { "RP:0\n" })
+    b.push_str("BN:")
+    b.push_str(esc(v.buffer))
+    b.push_byte(10u8)
+    b.push_str("CN:")
+    b.push_u64(v.count)
+    b.push_byte(10u8)
+    b.push_str("LG:")
+    b.push_str(esc(v.log))
+    b.push_byte(10u8)
+    b.push_str("LV:")
+    b.push_u64(v.level)
+    b.push_byte(10u8)
+    b.push_str("LN:")
+    b.push_str(esc(v.level_name))
+    b.push_byte(10u8)
+    b.push_str("WN:")
+    b.push_str(esc(v.world_name))
+    b.push_byte(10u8)
+    b.push_str("LI:")
+    b.push_u64(v.level_in_world)
+    b.push_byte(10u8)
+    b.push_str("LT:")
+    b.push_u64(v.levels_in_world)
+    b.push_byte(10u8)
+    b.push_str("IN:")
+    b.push_str(esc(v.instructions))
+    b.push_byte(10u8)
+    b.push_str("CR:")
+    b.push_u64(v.cursor.row)
+    b.push_str(",")
+    b.push_u64(v.cursor.col)
+    b.push_byte(10u8)
+    b.push_str(if v.sel != .None { "HS:1\n" } else { "HS:0\n" })
+    match v.sel {
+        .Some((sr, sc, er, ec)) => {
+            b.push_str("SR:")
+            b.push_u64(sr)
+            b.push_str(",")
+            b.push_u64(sc)
+            b.push_byte(10u8)
+            b.push_str("ER:")
+            b.push_u64(er)
+            b.push_str(",")
+            b.push_u64(ec)
+            b.push_byte(10u8)
+        },
+        .None => (),
+    }
+    let en = v.extras.len()
+    let x: u64 = 0
+    while x < en {
+        let e = v.extras[x].clone()
+        b.push_str("EX:")
+        b.push_u64(e.0)
+        b.push_str(",")
+        b.push_u64(e.1)
+        b.push_str(",")
+        b.push_u64(e.2)
+        b.push_byte(10u8)
+        x = x + 1
+    }
+    let mn = v.matches.len()
+    let m: u64 = 0
+    while m < mn {
+        let e = v.matches[m].clone()
+        b.push_str("MM:")
+        b.push_u64(e.0)
+        b.push_str(",")
+        b.push_u64(e.1)
+        b.push_str(",")
+        b.push_u64(e.2)
+        b.push_byte(10u8)
+        m = m + 1
+    }
+    b.push_str("MI:")
+    b.push_i64(v.match_idx)
+    b.push_byte(10u8)
+    match v.bracket {
+        .Some(p) => {
+            b.push_str("BR:")
+            b.push_u64(p.row)
+            b.push_str(",")
+            b.push_u64(p.col)
+            b.push_byte(10u8)
+        },
+        .None => (),
+    }
+    match v.tgt_word {
+        .Some((r, s0, e0)) => {
+            b.push_str("TW:")
+            b.push_u64(r)
+            b.push_str(",")
+            b.push_u64(s0)
+            b.push_str(",")
+            b.push_u64(e0)
+            b.push_byte(10u8)
+        },
+        .None => (),
+    }
+    b.push_str(if v.won { "WK:1\n" } else { "WK:0\n" })
+    std.bytes.Bytes.into_vec(b)
+}
+
+test "view reflects the game state" {
+    let g = new_game(0)
+    let v = view(g)
+    assert v.mode == 0
+    assert v.cursor.row == 1
+    assert v.cursor.col == 5
+    assert v.level == 0
+    assert v.level_name == "Learning to Drive"
+    assert v.world_name == "First Steps"
+    assert v.level_in_world == 1
+    assert v.levels_in_world == 5
+    assert v.lines.len() == 6
+    assert !v.won
+    assert v.sel == .None
+    // no brackets on level 0 -> no highlight
+    assert v.bracket == .None
+}
+
+test "view bracket highlight follows the cursor" {
+    let g = new_game(0)
+    g.content = ["(abc)"]
+    g.cursor = pos(0, 0)
+    let v = view(g)
+    match v.bracket {
+        .Some(p) => {
+            assert p.row == 0
+            assert p.col == 4
+        },
+        .None => assert false,
+    }
+}
+
+test "encode_view round-trips through the line protocol" {
+    let g = new_game(42)
+    press(mut g, "m")
+    let v = view(g)
+    let bytes = encode_view(v)
+    let text = std.text.from_utf8_slice(bytes) ?? ""
+    let lines = text.split("\n")
+    assert lines[0].starts_with("NL:")
+    // find the tagged section after the positional blocks
+    let found_md = false
+    let found_wk = false
+    let li: u64 = 0
+    while li < lines.len() {
+        if lines[li].starts_with("MD:") { found_md = true }
+        if lines[li].starts_with("WK:1") { found_wk = true }
+        li = li + 1
+    }
+    assert found_md
+    // level 42 in MATCH mode is not won
+    assert !found_wk
+}
