@@ -2,10 +2,9 @@ Package {
     name: "desktop"
     entry: "helixert.desktop.main"
     deps: [
-        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
-        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true }
         Dep { name: "core" }
     ]
-    // std.os.Libc only (font path resolution); ui/ui.app carry their own FFI.
+    // terminal carries its own (empty) FFI surface; no C of our own.
     ffi: .Some { value: Ffi { symbols: [] } }
 }

@@ -17,3 +17,6 @@ playwright-report/
 PROMPTS.md
 helixert.wasm
 .blood/
+
+# Native TUI build output
+helixert-tui
